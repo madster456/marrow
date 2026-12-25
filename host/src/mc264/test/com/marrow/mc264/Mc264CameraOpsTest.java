@@ -105,6 +105,33 @@ public final class Mc264CameraOpsTest {
         checkNear(Mc264CameraOps.computeCullFov(90.0f, 70.0f, 3.0f), 179.0f, 1.0e-5f, "zoom-out clamps at 179");
     }
 
+    /** What mods draw in the world has to use the bobbing projection that the world was drawn with. */
+    private static void testDrawnWorldMatricesKeepBobbing() {
+        Matrix4f plain = new Matrix4f().perspective((float) Math.toRadians(70.0), 16.0f / 9.0f, 0.05f, 256.0f);
+        Matrix4f bobbing = new Matrix4f(plain).translate(0.03f, -0.06f, 0.0f).rotateZ(0.01f).rotateX(0.02f);
+        Matrix4f view = new Matrix4f().rotateX(0.3f).rotateY(1.2f);
+        float[] scratch = new float[16];
+        RenderFrameSync rfs = new RenderFrameSync();
+        check(rfs.setViewProj(new Matrix4f(plain).mul(view).get(new float[16])), "view-projection without bobbing");
+
+        Mc264CameraOps.syncDrawnWorld(rfs, bobbing, null, scratch);
+        float[] kept = new float[16];
+        rfs.copyViewProj(kept, 0);
+        checkNear(kept[12], new Matrix4f(plain).mul(view).m30(), 1.0e-6f, "no view rotation keeps the view-projection");
+
+        Mc264CameraOps.syncDrawnWorld(rfs, bobbing, view, scratch);
+        float[] proj = new float[16];
+        float[] viewProj = new float[16];
+        rfs.copyProjection(proj, 0);
+        rfs.copyViewProj(viewProj, 0);
+        float[] wantProj = bobbing.get(new float[16]);
+        float[] wantViewProj = new Matrix4f(bobbing).mul(view).get(new float[16]);
+        for (int i = 0; i < 16; i++) {
+            checkNear(proj[i], wantProj[i], 1.0e-6f, "drawn projection " + i);
+            checkNear(viewProj[i], wantViewProj[i], 1.0e-6f, "drawn view-projection " + i);
+        }
+    }
+
     private static void testSmoothCameraSaveRestoreAndSink() {
         Mc264CameraOps ops = new Mc264CameraOps();
         byte[] pkt = new byte[16];
@@ -861,6 +888,7 @@ public final class Mc264CameraOpsTest {
     public static void main(String[] args) {
         testCodecs();
         testProjectionAndCullFov();
+        testDrawnWorldMatricesKeepBobbing();
         testSmoothCameraSaveRestoreAndSink();
         testEntityPoseCodecTableAndModels();
         testBannerClothCodecTableAndGeometry();

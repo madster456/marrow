@@ -289,6 +289,26 @@ public final class Mc264CameraOps {
         }
     }
 
+    /** Reusable scratch of {@link #syncDrawnWorld} (render thread only). */
+    private static final Matrix4f DRAWN_VIEW_PROJ = new Matrix4f();
+
+    /**
+     * Copies the matrices that the world was just drawn with into {@code rfs}, so that what mods draw in the
+     * world moves with it under {@code bobView}, {@code bobHurt}, portal/nausea warp, and {@code Gpu.set_fov}.
+     * {@code Camera.getViewRotationProjectionMatrix} has none of these.
+     *
+     * @param projection column-major reverse-Z projection of {@code GameRenderer.renderLevel} (w > 0 in front)
+     * @param viewRotation view rotation of the same frame, or {@code null} to keep the view-projection of {@code rfs}
+     */
+    static void syncDrawnWorld(RenderFrameSync rfs, Matrix4f projection, Matrix4f viewRotation, float[] scratch16) {
+        projection.get(scratch16);
+        rfs.setProjection(scratch16);
+        if (viewRotation != null) {
+            projection.mul(viewRotation, DRAWN_VIEW_PROJ).get(scratch16);
+            rfs.setViewProj(scratch16);
+        }
+    }
+
     /**
      * Publishes a deduplicated {@link LodBridgeCodec#MGM1_OP_CAMERA_MATRICES} snapshot (168 B)
      * including {@code CameraOffset} (already applied to {@code state} by {@code onCameraExtract}),

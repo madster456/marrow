@@ -10298,9 +10298,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 RenderFrameSync rfs = ad.runtime.renderFrameSync();
                 ad.worldBridge.syncCamera(mc, rfs);
                 if (projection != null) {
-                    // Column-major 26.4.1 Renderpearl reverse-Z projection (w > 0 in front of camera).
-                    projection.get(ad.worldProjScratch);
-                    rfs.setProjection(ad.worldProjScratch);
+                    Mc264CameraOps.syncDrawnWorld(
+                        rfs, projection, camera != null ? camera.viewRotationMatrix : null, ad.worldProjScratch);
                 }
                 if (wantInst) {
                     ad.runtime.flushRenderToHostFrame();

@@ -100,6 +100,7 @@ public final class Mc264ScreenHooks {
         requestedCursor = ScreenMetaCodec.CURSOR_DEFAULT;
         inSetScreenHook = false;
         openingVanillaChild = false;
+        Mc264ClientSession.reset();
         Mc264ModMeta.reset();
     }
 
@@ -424,6 +425,7 @@ public final class Mc264ScreenHooks {
                     }
                 }
                 case ScreenMetaCodec.ACT_CLEAR_SLOT_MENU -> {
+                    Mc264ClientSession.cancelSlot(act.ownerSlot());
                     if (MENU_BUTTONS.removeIf(b -> b.ownerSlot() == act.ownerSlot())) {
                         menuDirty = true;
                     }
@@ -433,6 +435,7 @@ public final class Mc264ScreenHooks {
                     }
                 }
                 case ScreenMetaCodec.ACT_CLEAR_ALL_MENU -> {
+                    Mc264ClientSession.reset();
                     if (!MENU_BUTTONS.isEmpty()) {
                         MENU_BUTTONS.clear();
                         menuDirty = true;
@@ -452,6 +455,8 @@ public final class Mc264ScreenHooks {
                 case ScreenMetaCodec.ACT_CONFIRM_OPEN_URL -> handleConfirmOpenUrl(mc, ad, rt, act.text());
                 case ScreenMetaCodec.ACT_OPEN_KNOWN_FOLDER -> handleOpenKnownFolder(mc, rt, act.byteArg(), act.text());
                 case ScreenMetaCodec.ACT_OPEN_VANILLA_SCREEN -> handleOpenVanillaScreen(mc, ad, act.byteArg());
+                case ScreenMetaCodec.ACT_CLIENT_SESSION ->
+                    Mc264ClientSession.handle(mc, ad, rt, act.ownerSlot(), act.byteArg(), act.text());
                 case ScreenMetaCodec.ACT_SET_ACCEPT_MOD_DROP -> acceptModDrop = act.byteArg() != 0;
                 case ScreenMetaCodec.ACT_REQUEST_CURSOR -> {
                     if (act.byteArg() >= 0 && act.byteArg() <= ScreenMetaCodec.CURSOR_RESIZE_ALL) {
@@ -813,7 +818,7 @@ public final class Mc264ScreenHooks {
         ad.syncScreenOpenFlag(mc);
     }
 
-    private static boolean isHeadless(HostCoreRuntime rt) {
+    static boolean isHeadless(HostCoreRuntime rt) {
         return Boolean.getBoolean("marrow.headless") || (rt != null && rt.isHeadless());
     }
 

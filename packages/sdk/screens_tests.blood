@@ -342,3 +342,48 @@ test "open_vanilla_screen_covers_every_child_screen" {
         std.sync.Shared.release_mutex(move s)
     }
 }
+
+test "client_session_validates_and_records_requests" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    provide { SimHost(s) } {
+        assert Ui.client_session(CLIENT_SESSION_CONNECT, "play.example.com:25566")
+        assert Ui.client_session(CLIENT_SESSION_CONNECT, "[::1]:25565")
+        assert Ui.client_session(CLIENT_SESSION_DISCONNECT, "")
+        assert Ui.client_session(CLIENT_SESSION_QUIT, "")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "bad host")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "bad\nhost")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "bad\0host")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "user@example.com")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "http://example.com")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "minecraft://example.com")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "example.com/path")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "example.com\\path")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "example.com?k=v")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "example.com#frag")
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, "\u{00E9}.example.com")
+        assert !Ui.client_session(CLIENT_SESSION_DISCONNECT, "play.example.com")
+        assert !Ui.client_session(CLIENT_SESSION_QUIT, "play.example.com")
+        assert !Ui.client_session(3u8, "")
+        let max_ok: Vec<u8> = Vec.filled<u8>(CLIENT_SESSION_MAX_ADDRESS_BYTES, 97u8)
+        assert is_valid_client_session(CLIENT_SESSION_CONNECT, std.text.from_utf8_lossy(max_ok.view_of()))
+        let too_long: Vec<u8> = Vec.filled<u8>(CLIENT_SESSION_MAX_ADDRESS_BYTES + 1u64, 97u8)
+        assert !Ui.client_session(CLIENT_SESSION_CONNECT, std.text.from_utf8_lossy(too_long.view_of()))
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        assert st.screen_meta.client_sessions.len() == 4u64
+        assert st.screen_meta.client_sessions[0u64].0 == CLIENT_SESSION_CONNECT
+        assert st.screen_meta.client_sessions[0u64].1 == "play.example.com:25566"
+        st.host_caps_mask = abi_vtable.SVC_BIT_UI
+    })
+    provide { SimHost(s) } {
+        assert !Ui.client_session(CLIENT_SESSION_QUIT, "")
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_BIT_INPUT_WRITE
+    })
+    provide { SimHost(s) } {
+        assert !Ui.client_session(CLIENT_SESSION_QUIT, "")
+    }
+    std.sync.Shared.release_mutex(move s)
+}

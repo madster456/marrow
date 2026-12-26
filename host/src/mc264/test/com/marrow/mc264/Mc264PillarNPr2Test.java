@@ -97,6 +97,7 @@ public final class Mc264PillarNPr2Test {
         testLookSensitivityComposition();
         testMhp1GpuTexValidation();
         testTooltipGpuTexValidation();
+        testClientSessionGuards();
         System.out.println("[Mc264PillarNPr2Test] PASS (" + checks + " checks)");
     }
 
@@ -445,5 +446,145 @@ public final class Mc264PillarNPr2Test {
         // Bad flag rejected.
         ok[1] = 2;
         check(!Mc264TooltipBridge.validateTooltipCmds(ok, 0, ok.length), "bad tt gpu tex flag rejected");
+    }
+
+    private static void testClientSessionGuards() {
+        // Protected / consent screen gate: allows null, Title/Pause/Connect, and mod-owned MarrowScreen;
+        // refuses built-in MarrowScreen and every non-hideable prompt/consent/warning/error screen.
+        check(!Mc264ClientSession.isProtectedScreen((Screen) null, false), "null screen allowed");
+        check(!Mc264ClientSession.isProtectedScreen(TitleScreen.class, false), "TitleScreen allowed");
+        check(!Mc264ClientSession.isProtectedScreen(PauseScreen.class, false), "PauseScreen allowed");
+        check(!Mc264ClientSession.isProtectedScreen(ConnectScreen.class, false), "ConnectScreen allowed for cancel");
+        check(!Mc264ClientSession.isProtectedScreen(MarrowScreen.class, false), "mod MarrowScreen allowed");
+        check(Mc264ClientSession.isProtectedScreen(MarrowScreen.class, true), "built-in MarrowScreen protected");
+        for (Class<?> cls : List.of(
+            MarrowPackConsentScreen.class,
+            ConfirmScreen.class,
+            ConfirmLinkScreen.class,
+            PrivacyConfirmLinkScreen.class,
+            PopupScreen.class,
+            SafetyScreen.class,
+            CodeOfConductScreen.class,
+            AccessibilityOnboardingScreen.class,
+            DiscardReportWarningScreen.class,
+            ChatReportScreen.class,
+            DisconnectedScreen.class,
+            ErrorScreen.class,
+            RealmsMainScreen.class,
+            ProgressScreen.class
+        )) {
+            check(Mc264ClientSession.isProtectedScreen(cls, false), cls.getSimpleName() + " blocks client_session");
+        }
+
+        // Pure connect precondition matrix: every single disqualifying condition refuses.
+        check(Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, false, false, false, false, false), "connect clean state ok");
+        check(!Mc264ClientSession.canConnectState(
+            true, true, false, true, false, false, false, false, false, false, false, false), "demo refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, false, false, true, false, false, false, false, false, false, false, false), "mp disabled refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, true, true, false, false, false, false, false, false, false, false), "name banned refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, false, false, false, false, false, false, false, false, false), "null options refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, true, false, false, false, false, false, false, false), "onboardAccessibility refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, true, false, false, false, false, false, false), "active level refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, true, false, false, false, false, false), "active connection refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, true, false, false, false, false), "singleplayer server refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, false, true, false, false, false), "local server refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, false, false, true, false, false), "current server refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, false, false, false, true, false), "overlay refused");
+        check(!Mc264ClientSession.canConnectState(
+            false, true, false, true, false, false, false, false, false, false, false, true), "connecting screen refused");
+
+        // QUERY_MOD_LIST_JSON slot-active parser fails closed.
+        byte[] mods = ("["
+            + "{\"slot\":1,\"id\":\"ok\",\"enabled\":true,\"quarantined\":false},"
+            + "{\"slot\":2,\"id\":\"off\",\"enabled\":false,\"quarantined\":false},"
+            + "{\"slot\":3,\"id\":\"bad\",\"enabled\":true,\"quarantined\":true},"
+            + "{\"slot\":4,\"id\":\"\",\"enabled\":true,\"quarantined\":false},"
+            + "{\"slot\":5,\"id\":\"dup\",\"enabled\":true,\"quarantined\":false},"
+            + "{\"slot\":5,\"id\":\"dup\",\"enabled\":true,\"quarantined\":true}"
+            + "]").getBytes(java.nio.charset.StandardCharsets.UTF_8);
+        check(Mc264ClientSession.isSlotActiveInModListJson(mods, 1), "active slot allowed");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, 2), "disabled slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, 3), "quarantined slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, 4), "empty-id slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, 5), "duplicate quarantined slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, 9), "unregistered slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, -1), "negative slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(mods, ClientMediaCodec.MAX_MOD_SLOTS), "OOB slot refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(null, 1), "null json refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson(new byte[0], 1), "empty json refused");
+        check(!Mc264ClientSession.isSlotActiveInModListJson("{".getBytes(java.nio.charset.StandardCharsets.UTF_8), 1),
+            "malformed json refused");
+
+        // Single-pending-slot reservation, cancelSlot, and reset (uninstall/disconnect) invalidation.
+        Mc264ClientSession.reset();
+        check(!Mc264ClientSession.hasPending(), "initially empty");
+        Object tok = new Object();
+        Mc264ClientSession.PendingRequest r1 = Mc264ClientSession.reserve(
+            2, com.marrow.hostcore.ScreenMetaCodec.SESSION_DISCONNECT, "", tok, null, null);
+        check(r1 != null && Mc264ClientSession.hasPending(), "first request reserved");
+        check(Mc264ClientSession.reserve(
+            3, com.marrow.hostcore.ScreenMetaCodec.SESSION_QUIT, "", null, null, null) == null,
+            "second request refused even when session token differs");
+        Mc264ClientSession.cancelSlot(3);
+        check(Mc264ClientSession.hasPending(), "cancelSlot ignores other slot");
+        Mc264ClientSession.cancelSlot(2);
+        check(!Mc264ClientSession.hasPending() && !Mc264ClientSession.claim(r1), "cancelSlot invalidates owner request");
+        Mc264ClientSession.PendingRequest r2 = Mc264ClientSession.reserve(
+            2, com.marrow.hostcore.ScreenMetaCodec.SESSION_QUIT, "", null, null, null);
+        check(r2 != null, "can reserve after cancel");
+        Mc264ClientSession.reset();
+        check(!Mc264ClientSession.hasPending() && !Mc264ClientSession.claim(r2), "reset clears pending");
+        Mc264ClientSession.PendingRequest r3 = Mc264ClientSession.reserve(
+            2, com.marrow.hostcore.ScreenMetaCodec.SESSION_CONNECT, "localhost", null, null, null);
+        check(Mc264ClientSession.claim(r3) && !Mc264ClientSession.claim(r3) && !Mc264ClientSession.hasPending(),
+            "claim is single-use");
+        Mc264ClientSession.reset();
+
+        // Mc264ScreenHooks.<clinit> touches Identifier (netty-codec) and ServerAddress.<clinit> needs slf4j,
+        // both absent on CI's 18-JAR compile-only CP; run those checks when the full runtime CP is present.
+        boolean hasFullRuntime;
+        try {
+            ClassLoader cl = Mc264PillarNPr2Test.class.getClassLoader();
+            Class.forName("org.slf4j.Logger", false, cl);
+            Class.forName("io.netty.handler.codec.DecoderException", false, cl);
+            hasFullRuntime = true;
+        } catch (ClassNotFoundException ex) {
+            hasFullRuntime = false;
+        }
+        if (hasFullRuntime) {
+            Mc264ClientSession.PendingRequest r4 = Mc264ClientSession.reserve(
+                2, com.marrow.hostcore.ScreenMetaCodec.SESSION_QUIT, "", null, null, null);
+            Mc264ScreenHooks.reset();
+            check(!Mc264ClientSession.hasPending() && !Mc264ClientSession.claim(r4),
+                "Mc264ScreenHooks.reset clears pending");
+            var a1 = Mc264ClientSession.parseValidAddress("play.example.com:25566");
+            check(a1 != null && "play.example.com".equals(a1.getHost()) && a1.getPort() == 25566
+                && a1.getProperties().isEmpty(), "valid host:port parsed");
+            var a2 = Mc264ClientSession.parseValidAddress("[::1]:25565");
+            check(a2 != null && a2.getPort() == 25565, "valid ipv6 parsed");
+            for (String bad : List.of(
+                "", " ", "user@example.com", "http://example.com", "example.com?a=b",
+                "example.com/x", "example.com\\x", "example.com#f", "localhost:0",
+                "localhost:65536", "localhost:abc", ":25565", "[]"
+            )) {
+                check(Mc264ClientSession.parseValidAddress(bad) == null, "parseValidAddress rejects " + bad);
+            }
+            net.minecraft.SharedConstants.tryDetectVersion();
+            var sd = Mc264ClientSession.freshServerData("play.example.com");
+            check(sd.type() == net.minecraft.client.multiplayer.ServerData.Type.OTHER, "fresh ServerData is OTHER");
+            check(sd.getResourcePackStatus() == net.minecraft.client.multiplayer.ServerData.ServerPackStatus.PROMPT,
+                "fresh ServerData uses PROMPT");
+        }
     }
 }

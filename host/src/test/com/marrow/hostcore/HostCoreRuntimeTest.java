@@ -3788,6 +3788,64 @@ public final class HostCoreRuntimeTest {
         setUrl.putInt(u.length).put(u);
         ScreenMetaCodec.ScreenAction act = ScreenMetaCodec.decodeAction(setUrl.array(), setUrl.position());
         check(act != null && act.kind() == ScreenMetaCodec.ACT_CONFIRM_OPEN_URL && act.ownerSlot() == 3, "msa1: url ok");
+        {
+            java.util.function.BiFunction<Integer, byte[], ScreenMetaCodec.ScreenAction> decSess = (action, addr) -> {
+                ByteBuffer sb = ByteBuffer.allocate(20 + addr.length).order(ByteOrder.LITTLE_ENDIAN);
+                sb.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1)
+                    .putShort((short) ScreenMetaCodec.ACT_CLIENT_SESSION).putInt(3);
+                sb.putInt(action).putInt(addr.length).put(addr);
+                return ScreenMetaCodec.decodeAction(sb.array(), sb.position());
+            };
+            ScreenMetaCodec.ScreenAction sa = decSess.apply(
+                ScreenMetaCodec.SESSION_CONNECT, "play.example.com:25565".getBytes(StandardCharsets.US_ASCII));
+            check(sa != null && sa.kind() == ScreenMetaCodec.ACT_CLIENT_SESSION && sa.ownerSlot() == 3
+                && sa.byteArg() == ScreenMetaCodec.SESSION_CONNECT && sa.text().equals("play.example.com:25565"),
+                "msa1: session connect ok");
+            sa = decSess.apply(ScreenMetaCodec.SESSION_CONNECT, "[::1]:25565".getBytes(StandardCharsets.US_ASCII));
+            check(sa != null && sa.text().equals("[::1]:25565"), "msa1: session ipv6 ok");
+            sa = decSess.apply(ScreenMetaCodec.SESSION_DISCONNECT, new byte[0]);
+            check(sa != null && sa.byteArg() == ScreenMetaCodec.SESSION_DISCONNECT && sa.text().isEmpty(),
+                "msa1: session disconnect ok");
+            sa = decSess.apply(ScreenMetaCodec.SESSION_QUIT, new byte[0]);
+            check(sa != null && sa.byteArg() == ScreenMetaCodec.SESSION_QUIT && sa.text().isEmpty(),
+                "msa1: session quit ok");
+            byte[] maxAddr = new byte[ScreenMetaCodec.SESSION_MAX_ADDRESS_BYTES];
+            java.util.Arrays.fill(maxAddr, (byte) 'a');
+            check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, maxAddr) != null, "msa1: session 255B ok");
+            byte[] overAddr = new byte[ScreenMetaCodec.SESSION_MAX_ADDRESS_BYTES + 1];
+            java.util.Arrays.fill(overAddr, (byte) 'a');
+            check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, overAddr) == null, "msa1: session 256B rejected");
+            check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, new byte[0]) == null, "msa1: connect needs address");
+            check(decSess.apply(ScreenMetaCodec.SESSION_DISCONNECT, "localhost".getBytes(StandardCharsets.US_ASCII)) == null,
+                "msa1: disconnect rejects address");
+            check(decSess.apply(ScreenMetaCodec.SESSION_QUIT, "localhost".getBytes(StandardCharsets.US_ASCII)) == null,
+                "msa1: quit rejects address");
+            check(decSess.apply(3, new byte[0]) == null, "msa1: unknown session action");
+            check(decSess.apply(0x0100, "localhost".getBytes(StandardCharsets.US_ASCII)) == null, "msa1: reserved byte 1");
+            check(decSess.apply(0x0100_0000, "localhost".getBytes(StandardCharsets.US_ASCII)) == null, "msa1: reserved byte 3");
+            for (String bad : new String[] {
+                "bad host", "bad\nhost", "bad\thost", "bad\0host", "bad\u007Fhost",
+                "user@example.com", "http://example.com", "minecraft://example.com",
+                "example.com/path", "example.com\\path", "example.com?k=v", "example.com#frag"
+            }) {
+                check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, bad.getBytes(StandardCharsets.ISO_8859_1)) == null,
+                    "msa1: session rejects " + bad.replace('\n', 'n').replace('\0', '0'));
+            }
+            check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, new byte[] { (byte) 0xC3, (byte) 0xA9 }) == null,
+                "msa1: session rejects non-ASCII");
+            check(decSess.apply(ScreenMetaCodec.SESSION_CONNECT, new byte[] { (byte) 0xFF }) == null,
+                "msa1: session rejects invalid UTF-8");
+            // Trailing byte and invalid ownerSlot rejected.
+            ByteBuffer badBuf = ByteBuffer.allocate(32).order(ByteOrder.LITTLE_ENDIAN);
+            badBuf.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1)
+                .putShort((short) ScreenMetaCodec.ACT_CLIENT_SESSION).putInt(3)
+                .putInt(ScreenMetaCodec.SESSION_QUIT).putInt(0).put((byte) 0);
+            check(ScreenMetaCodec.decodeAction(badBuf.array(), 21) == null, "msa1: session trailing byte rejected");
+            badBuf.putInt(8, -1);
+            check(ScreenMetaCodec.decodeAction(badBuf.array(), 20) == null, "msa1: session negative slot rejected");
+            badBuf.putInt(8, ClientMediaCodec.MAX_MOD_SLOTS);
+            check(ScreenMetaCodec.decodeAction(badBuf.array(), 20) == null, "msa1: session OOB slot rejected");
+        }
         for (int kind : new int[] {ScreenMetaCodec.VANILLA_LANGUAGE, ScreenMetaCodec.VANILLA_RESOURCE_PACKS, ScreenMetaCodec.VANILLA_ADVANCEMENTS}) {
             ByteBuffer open = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
             open.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1).putShort((short) ScreenMetaCodec.ACT_OPEN_VANILLA_SCREEN).putInt(3).putInt(kind);
@@ -17132,11 +17190,15 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-776.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x41DEF395EA9B8187L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1201: prior 776-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 159, "i1201: at least 159 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-777.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0xFF541E69427F3C2BL, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1185: prior 777-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 160, "i1185: at least 160 compatible ABI v4 hashes");
         checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, "i1180: HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");
         checkEq(47, HostQueryCodec.OP_CLIENT_OPTION, "i1184: HostQueryCodec.OP_CLIENT_OPTION == 47");
+        checkEq(11, ScreenMetaCodec.ACT_CLIENT_SESSION, "i1185: ScreenMetaCodec.ACT_CLIENT_SESSION == 11");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE), "i1171: 45 in playerOps range");

@@ -652,6 +652,10 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                     RtC.mrt_slot_caps_set(slot, cap_bit, BMOD_SLOT_FLAG_ACTIVE)
                     assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
                     cap_bit | abi_vtable.SVC_BIT_INPUT
+                } else if op == marrow.OP_UI_CLIENT_SESSION {
+                    RtC.mrt_slot_caps_set(slot, cap_bit, BMOD_SLOT_FLAG_ACTIVE)
+                    assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
+                    cap_bit | abi_vtable.SVC_BIT_INPUT_WRITE
                 } else {
                     cap_bit
                 }
@@ -664,6 +668,18 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
                     let jrc: i32 = mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32)
                     RtC.mrt_set_in_job_worker(0i32)
                     jrc
+                } else if op == marrow.OP_UI_CLIENT_SESSION {
+                    // Strictly denied for unregistered slots even outside remote_session.
+                    RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
+                    assert mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32) == abi_vtable.SVC_ERR_DENIED
+                    let b_reg: HostBridge = rt_slot_take<HostBridge>(bh)
+                    b_reg.mods.push(cst_make_mod_meta(slot, "matrix_mod"))
+                    rt_slot_put<HostBridge>(bh, move b_reg)
+                    let src: i32 = mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32)
+                    let b_unreg: HostBridge = rt_slot_take<HostBridge>(bh)
+                    b_unreg.mods.clear()
+                    rt_slot_put<HostBridge>(bh, move b_unreg)
+                    src
                 } else {
                     RtC.mrt_slot_caps_set(slot, grant_mask, BMOD_SLOT_FLAG_ACTIVE)
                     mrt_svc_dispatch(svc, 0u64, slot, op, in_addr, 0u32, out_addr, 256u32)
@@ -688,7 +704,7 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
             assert mrt_svc_dispatch(svc, 0u64, slot, cross_op, 0u64, 0u32, 0u64, 0u32) == abi_vtable.SVC_ERR_UNKNOWN_OP
             svc += 1u32
         }
-        assert total_ops == 777u32
+        assert total_ops == 778u32
 
         // Contiguous Core opcodes through OP_CORE_COMMAND_SUGGESTIONS_SET (0x002A) and bounds check at 0x002B.
         let core_bit: u64 = abi_vtable.svc_cap_bit(abi_vtable.SVC_CORE)
@@ -866,7 +882,8 @@ test "vtable_dispatch_all_97_ops_and_capability_matrix" {
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_HIDE_CLIENT_MESSAGE) == ui_bit
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_SCOREBOARD) == ui_bit
         assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_CLIENT_OPTION) == ui_bit
-        assert required_cap_for_op(abi_vtable.SVC_UI, 0x058Bu32) == 0u64
+        assert required_cap_for_op(abi_vtable.SVC_UI, marrow.OP_UI_CLIENT_SESSION) == ui_bit
+        assert required_cap_for_op(abi_vtable.SVC_UI, 0x058Cu32) == 0u64
         assert required_cap_for_op(abi_vtable.SVC_NET, marrow.OP_NET_PEEK) == abi_vtable.SVC_BIT_NET
         assert required_cap_for_op(abi_vtable.SVC_NET, marrow.OP_NET_PEEK_AT) == abi_vtable.SVC_BIT_NET
         assert required_cap_for_op(abi_vtable.SVC_NET, marrow.OP_NET_RECV_SEQ) == abi_vtable.SVC_BIT_NET

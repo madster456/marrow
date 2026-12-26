@@ -4003,6 +4003,12 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         let req: [u8; 1] = [kind]
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_OPEN_KNOWN_FOLDER, req)
     }
+    fn client_session(action: u8, address: str) -> bool {
+        if !is_valid_client_session(action, address) {
+            return false
+        }
+        bmod_call_bool_u32_str(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_SESSION, action.to_u32(), address)
+    }
     fn open_vanilla_screen(kind: u8) -> bool {
         if kind >= VANILLA_SCREEN_COUNT {
             return false

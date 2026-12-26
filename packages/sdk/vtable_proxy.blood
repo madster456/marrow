@@ -9985,6 +9985,18 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn client_session(action: u8, address: str) -> bool {
+        if !is_valid_client_session(action, address) {
+            return false
+        }
+        let copy: str = address.clone()
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            let need: u64 = abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_INPUT_WRITE
+            if (st.host_caps_mask & need) != need { return false }
+            st.screen_meta.client_sessions.push((action, move copy))
+            true
+        })
+    }
     fn open_vanilla_screen(kind: u8) -> bool {
         if kind >= VANILLA_SCREEN_COUNT {
             return false

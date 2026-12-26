@@ -179,6 +179,39 @@ pub const VANILLA_SCREEN_ADVANCEMENTS: u8 = 9u8
 /// Number of `VANILLA_SCREEN_*` variants.
 pub const VANILLA_SCREEN_COUNT: u8 = 10u8
 
+/// `Ui.client_session`: join the multiplayer server at `address` (`host` or `host:port`).
+pub const CLIENT_SESSION_CONNECT: u8 = 0u8
+/// `Ui.client_session`: leave the active world or server, or cancel an active connection attempt.
+pub const CLIENT_SESSION_DISCONNECT: u8 = 1u8
+/// `Ui.client_session`: quit the client cleanly through vanilla's stop path.
+pub const CLIENT_SESSION_QUIT: u8 = 2u8
+/// Maximum byte length of a `Ui.client_session` server address.
+pub const CLIENT_SESSION_MAX_ADDRESS_BYTES: u64 = 255u64
+
+/// Validates `Ui.client_session` arguments: a known `CLIENT_SESSION_*` action, an empty address for
+/// disconnect and quit, and a strict printable ASCII `host` or `host:port` (1..=255 bytes, with no
+/// NUL, control, whitespace, userinfo `@`, scheme/path `/` or `\`, query `?`, or fragment `#`) for
+/// `CLIENT_SESSION_CONNECT`. The host also validates with vanilla's `ServerAddress`.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_session(action: u8, address: str) -> bool {
+    let b: [u8] = address
+    if action != CLIENT_SESSION_CONNECT {
+        return action <= CLIENT_SESSION_QUIT && b.len() == 0u64
+    }
+    if b.len() == 0u64 || b.len() > CLIENT_SESSION_MAX_ADDRESS_BYTES {
+        return false
+    }
+    for i in 0u64..b.len() {
+        let c: u8 = b[i]
+        if c <= 0x20u8 || c >= 0x7Fu8
+            || c == 0x40u8 || c == 0x2Fu8 || c == 0x5Cu8 || c == 0x3Fu8 || c == 0x23u8
+        {
+            return false
+        }
+    }
+    true
+}
+
 /// `Ui.request_cursor`: default arrow cursor.
 pub const CURSOR_DEFAULT: u8 = 0u8
 /// `Ui.request_cursor`: pointing hand cursor (links and clickable controls).
@@ -646,6 +679,8 @@ pub struct SimScreenMetaState {
     pub opened_folders: Vec<u8>
     /// Recorded `VANILLA_SCREEN_*` calls made to `Ui.open_vanilla_screen`.
     pub opened_vanilla_screens: Vec<u8>
+    /// Recorded `(action, address)` calls made to `Ui.client_session`.
+    pub client_sessions: Vec<(u8, str)>
     /// Current `Ui.set_accept_mod_drop` toggle.
     pub accept_mod_drop: bool
     /// Most recent `CURSOR_*` value passed to `Ui.request_cursor`.
@@ -689,6 +724,7 @@ pub fn sim_screen_meta_state_new() -> SimScreenMetaState {
         confirmed_urls: Vec.new<str>(),
         opened_folders: Vec.new<u8>(),
         opened_vanilla_screens: Vec.new<u8>(),
+        client_sessions: Vec.new<(u8, str)>(),
         accept_mod_drop: false,
         requested_cursor: CURSOR_DEFAULT,
         owner_mod: "",

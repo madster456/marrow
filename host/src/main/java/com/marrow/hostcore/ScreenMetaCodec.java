@@ -80,6 +80,12 @@ public final class ScreenMetaCodec {
     public static final int ACT_OPEN_VANILLA_SCREEN = 8;
     public static final int ACT_SET_ACCEPT_MOD_DROP = 9;
     public static final int ACT_REQUEST_CURSOR = 10;
+    public static final int ACT_CLIENT_SESSION = 11;
+
+    public static final int SESSION_CONNECT = 0;
+    public static final int SESSION_DISCONNECT = 1;
+    public static final int SESSION_QUIT = 2;
+    public static final int SESSION_MAX_ADDRESS_BYTES = 255;
 
     public static final int TARGET_TITLE = 0;
     public static final int TARGET_PAUSE = 1;
@@ -386,6 +392,28 @@ public final class ScreenMetaCodec {
                 if (bb.hasRemaining()) yield null;
                 yield new ScreenAction(kind, ownerSlot, 0L, arg, "", null);
             }
+            case ACT_CLIENT_SESSION -> {
+                if (ownerSlot < 0 || ownerSlot >= ClientMediaCodec.MAX_MOD_SLOTS || bb.remaining() < 8) {
+                    yield null;
+                }
+                int action = bb.get() & 0xFF;
+                if (bb.get() != 0 || bb.getShort() != 0) yield null;
+                int addrLen = bb.getInt();
+                if (addrLen < 0 || addrLen > SESSION_MAX_ADDRESS_BYTES || bb.remaining() != addrLen) {
+                    yield null;
+                }
+                byte[] raw = new byte[addrLen];
+                bb.get(raw);
+                for (byte b : raw) {
+                    int c = b & 0xFF;
+                    if (c <= 0x20 || c >= 0x7F) yield null;
+                }
+                String address = new String(raw, StandardCharsets.US_ASCII);
+                if (!isValidClientSession(action, address)) {
+                    yield null;
+                }
+                yield new ScreenAction(kind, ownerSlot, 0L, action, address, null);
+            }
             case ACT_OPEN_VANILLA_SCREEN, ACT_SET_ACCEPT_MOD_DROP, ACT_REQUEST_CURSOR -> {
                 if (bb.remaining() != 4) yield null;
                 int arg = bb.get() & 0xFF;
@@ -393,6 +421,40 @@ public final class ScreenMetaCodec {
             }
             default -> null;
         };
+    }
+
+    /**
+     * Validates a {@code Ui.client_session} {@code (action, address)} pair: known action,
+     * empty address for {@link #SESSION_DISCONNECT} and {@link #SESSION_QUIT}, and a strict
+     * printable ASCII address for {@link #SESSION_CONNECT}.
+     */
+    public static boolean isValidClientSession(int action, String address) {
+        if (address == null) return false;
+        if (action == SESSION_CONNECT) return isValidSessionAddress(address);
+        return (action == SESSION_DISCONNECT || action == SESSION_QUIT) && address.isEmpty();
+    }
+
+    /**
+     * Validates a {@link #SESSION_CONNECT} address before passing it to vanilla's
+     * {@code ServerAddress}: 1..255 strict printable ASCII characters, with no NUL, control,
+     * whitespace, scheme ({@code ://}), userinfo ({@code @}), path ({@code /}, {@code \}),
+     * query ({@code ?}), or fragment ({@code #}).
+     */
+    public static boolean isValidSessionAddress(String address) {
+        if (address == null || address.isEmpty() || address.length() > SESSION_MAX_ADDRESS_BYTES) {
+            return false;
+        }
+        if (address.contains("://")) {
+            return false;
+        }
+        for (int i = 0, n = address.length(); i < n; i++) {
+            char c = address.charAt(i);
+            if (c <= 0x20 || c >= 0x7F
+                || c == '@' || c == '/' || c == '\\' || c == '?' || c == '#') {
+                return false;
+            }
+        }
+        return true;
     }
 
     public static boolean isValidTargetPlacement(int target, int placement) {

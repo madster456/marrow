@@ -10562,10 +10562,13 @@ priv fn build_mod_list_json(core: RuntimeCore) -> str needs { sys.SysC, RtC } {
         out.push_u64(s)
         out.push_str(",\"id\":")
         json_push_str(mut out, m.id)
+        let l_quar: bool = s < core.loader.slots.len() && core.loader.slots[s].quarantined
+        let is_quar: bool = core.agent.traps.quarantined[s] || l_quar
+        let is_en: bool = core.agent.mod_enabled[s] && !is_quar
         out.push_str(",\"enabled\":")
-        out.push_str(if core.agent.mod_enabled[s] { "true" } else { "false" })
+        out.push_str(if is_en { "true" } else { "false" })
         out.push_str(",\"quarantined\":")
-        out.push_str(if core.agent.traps.quarantined[s] { "true" } else { "false" })
+        out.push_str(if is_quar { "true" } else { "false" })
         out.push_str(",\"traps\":")
         out.push_u64(core.agent.traps.counts[s].to_u64())
         out.push_str(",\"last_us\":")

@@ -218,6 +218,125 @@ public final class ClientTextTest {
         }
         check(resolveGuardsDispatch, "Mc264TooltipBridge.resolve checks isRuntimeDispatchActive");
 
+        // Security and zero-reflection bytecode audit for Ui.client_session (Mc264ClientSession).
+        Set<String> sessionCalls = new HashSet<>();
+        Set<String> sessionFieldReads = new HashSet<>();
+        Set<String> sessionFieldWrites = new HashSet<>();
+        int sessionClassCount = 0;
+        try (DirectoryStream<Path> classes = Files.newDirectoryStream(dir, "Mc264ClientSession*.class")) {
+            for (Path file : classes) {
+                sessionClassCount++;
+                for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(file)).methods()) {
+                    method.code().ifPresent(code -> {
+                        for (CodeElement element : code) {
+                            if (element instanceof InvokeInstruction call) {
+                                sessionCalls.add(call.owner().asInternalName() + "." + call.name().stringValue());
+                            } else if (element instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                                String ref = fi.owner().asInternalName() + "." + fi.name().stringValue();
+                                if (fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                    || fi.opcode() == java.lang.classfile.Opcode.PUTSTATIC) {
+                                    sessionFieldWrites.add(ref);
+                                } else {
+                                    sessionFieldReads.add(ref);
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        check(sessionClassCount >= 1, "Mc264ClientSession class compiled");
+        for (String required : List.of(
+            "net/minecraft/client/gui/screens/ConnectScreen.startConnecting",
+            "net/minecraft/client/gui/screens/multiplayer/SafetyScreen.<init>",
+            "net/minecraft/client/multiplayer/resolver/ServerAddress.isValidAddress",
+            "net/minecraft/client/multiplayer/resolver/ServerAddress.parseString",
+            "net/minecraft/client/multiplayer/ServerData.setResourcePackStatus",
+            "net/minecraft/client/Minecraft.allowsMultiplayer",
+            "net/minecraft/client/Minecraft.isDemo",
+            "net/minecraft/client/Minecraft.isNameBanned",
+            "net/minecraft/client/Minecraft.isSameThread",
+            "net/minecraft/client/Minecraft.schedule",
+            "net/minecraft/client/Minecraft.disconnectFromWorld",
+            "net/minecraft/client/Minecraft.stop",
+            "com/marrow/hostcore/HostCoreRuntime.isInNativeDispatch",
+            "com/marrow/mc264/Mc264HudPhases.canSuppressOverlay"
+        )) {
+            check(sessionCalls.contains(required), "Mc264ClientSession calls " + required);
+        }
+        check(sessionFieldReads.contains("net/minecraft/client/multiplayer/ServerData$ServerPackStatus.PROMPT"),
+            "Mc264ClientSession sets ServerPackStatus.PROMPT");
+        check(sessionFieldReads.contains("net/minecraft/client/multiplayer/ServerData$Type.OTHER"),
+            "Mc264ClientSession uses ServerData.Type.OTHER");
+        check(!sessionFieldReads.contains("net/minecraft/client/multiplayer/ServerData$ServerPackStatus.ENABLED")
+            && !sessionFieldWrites.contains("net/minecraft/client/multiplayer/ServerData$ServerPackStatus.ENABLED"),
+            "Mc264ClientSession never references ServerPackStatus.ENABLED");
+        check(!sessionFieldReads.contains("net/minecraft/client/multiplayer/ServerData$ServerPackStatus.DISABLED"),
+            "Mc264ClientSession never references ServerPackStatus.DISABLED");
+        check(sessionFieldReads.contains("net/minecraft/client/Options.skipMultiplayerWarning"),
+            "Mc264ClientSession checks Options.skipMultiplayerWarning");
+        for (String ref : sessionFieldWrites) {
+            check(!ref.startsWith("net/minecraft/client/Options."),
+                "Mc264ClientSession never mutates Options fields: " + ref);
+            check(!ref.startsWith("net/minecraft/client/multiplayer/ServerList."),
+                "Mc264ClientSession never mutates ServerList: " + ref);
+        }
+        for (String ref : sessionFieldReads) {
+            check(!ref.startsWith("net/minecraft/client/multiplayer/ServerList."),
+                "Mc264ClientSession never reads ServerList: " + ref);
+            if (ref.startsWith("net/minecraft/client/Options.")) {
+                check(ref.equals("net/minecraft/client/Options.skipMultiplayerWarning")
+                    || ref.equals("net/minecraft/client/Options.onboardAccessibility"),
+                    "Mc264ClientSession reads only safety/onboarding Options fields: " + ref);
+            }
+        }
+        for (String forbidden : List.of(
+            "java/lang/System.exit",
+            "java/lang/Runtime.exit",
+            "java/lang/Runtime.halt",
+            "java/lang/Runtime.getRuntime",
+            "net/minecraft/client/Minecraft.exitWorldAndClose",
+            "net/minecraft/client/Minecraft.destroy",
+            "net/minecraft/client/Minecraft.close",
+            "net/minecraft/client/Minecraft.crash",
+            "net/minecraft/client/Minecraft.getUser",
+            "net/minecraft/client/User.getAccessToken",
+            "net/minecraft/client/User.getXuid",
+            "net/minecraft/client/User.getClientId",
+            "net/minecraft/client/User.getSessionId",
+            "net/minecraft/client/Options.save",
+            "net/minecraft/client/Options.load"
+        )) {
+            check(!sessionCalls.contains(forbidden), "Mc264ClientSession never calls " + forbidden);
+        }
+        for (String call : sessionCalls) {
+            check(!call.startsWith("java/lang/reflect/")
+                && !call.startsWith("java/lang/invoke/MethodHandles")
+                && !call.startsWith("java/lang/ProcessBuilder.")
+                && !call.startsWith("java/lang/Class.getDeclared")
+                && !call.equals("java/lang/Class.forName")
+                && !call.equals("java/lang/Class.getMethod")
+                && !call.equals("java/lang/Class.getField")
+                && !call.startsWith("net/minecraft/client/multiplayer/ServerList."),
+                "Mc264ClientSession uses no reflection, process spawn, or ServerList: " + call);
+        }
+
+        boolean hooksResetsSession = false;
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(dir.resolve("Mc264ScreenHooks.class"))).methods()) {
+            if ("reset".equals(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call
+                        && "com/marrow/mc264/Mc264ClientSession".equals(call.owner().asInternalName())
+                        && "reset".equals(call.name().stringValue())) {
+                        hooksResetsSession = true;
+                    }
+                }
+            }
+        }
+        check(hooksResetsSession, "Mc264ScreenHooks.reset clears Mc264ClientSession");
+        check(calls.contains("com/marrow/mc264/Mc264ClientSession.reset"),
+            "Mc264Adapter clears Mc264ClientSession on disconnect");
+
         // Security, allowlist, and zero-reflection bytecode audit for Ui.client_option (Mc264ClientOptions).
         Set<String> optCalls = new HashSet<>();
         Set<String> optFieldRefs = new HashSet<>();

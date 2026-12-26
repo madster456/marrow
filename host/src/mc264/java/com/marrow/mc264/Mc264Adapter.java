@@ -10312,6 +10312,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.suspendedForVanillaChild = false;
         MarrowScreen.clearParent(mc);
         Mc264ScreenHooks.resetForScreenClosed();
+        Mc264ClientSession.reset();
         ad.pendingScreenPresses.set(0);
         ad.consumedMousePresses = 0;
         if (ad.textInputOwned && mc != null) {

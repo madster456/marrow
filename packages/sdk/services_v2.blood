@@ -1920,6 +1920,25 @@ pub shareable service Ui {
     /// Opens a vanilla child screen (`VANILLA_SCREEN_*`) with the active `MarrowScreen` suspended
     /// as its parent so closing it returns cleanly to the mod screen.
     fn open_vanilla_screen(kind: u8) -> bool
+    /// Joins a server, leaves the current world, or quits the game (`CLIENT_SESSION_*`) through
+    /// vanilla's own client paths. `address` must be empty except for `CLIENT_SESSION_CONNECT`
+    /// (strict printable ASCII `host` or `host:port`, 1..=255 bytes, no scheme, `@`, `/`, `\`, `?`,
+    /// or `#`). Returns `true` when queued; at most one request is queued at a time, and it runs
+    /// deferred on the client thread after the active dispatch returns.
+    ///
+    /// Connecting requires no active world, connection, or connecting screen (disconnect first),
+    /// multiplayer enabled and not demo mode, and `skipMultiplayerWarning` accepted (otherwise
+    /// vanilla's `SafetyScreen` opens instead of connecting). It always uses a fresh, non-persisted
+    /// `ServerData` (`Type.OTHER`, `ServerPackStatus.PROMPT`) with a `TitleScreen` parent and never
+    /// reads or writes `servers.dat`. All actions are refused while a protected consent, warning,
+    /// confirmation, error, reporting, Realms, or built-in Marrow screen is open (mod-owned
+    /// `MarrowScreen`s are allowed). Connect and quit are suppressed and logged under headless mode.
+    /// Returns `false` without acting when simulation is not live.
+    ///
+    /// Requires `.Hud` and `.InputWrite`. Denied with `SVC_ERR_DENIED` on `.Server` hooks, dedicated
+    /// servers, disabled, quarantined, or unregistered mod slots, and server-pushed mods not
+    /// installed locally.
+    fn client_session(action: u8, address: str) -> bool
     /// Enables or disables host-side drag-and-drop installation of `.marrow`/`.clot` files onto the
     /// active `MarrowScreen` (always gated by vanilla `ConfirmScreen`; host paths never reach mods).
     fn set_accept_mod_drop(enabled: bool) -> bool

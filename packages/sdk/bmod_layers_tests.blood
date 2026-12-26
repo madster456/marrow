@@ -1069,6 +1069,17 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x058Bu32 => {
+            if in_bytes.len() < 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let alen: u64 = wire.get_u32_le(in_bytes, 4u64).to_u64()
+            if 8u64 + alen != in_bytes.len() { return abi_vtable.SVC_ERR_BAD_ARG }
+            if std.bytes.eq(in_bytes[8u64..in_bytes.len()], "deny.example") {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            out[0u64] = 1u8
+            mock_finish(lm, 1u64)
+        },
         0x058Au32 => {
             if in_bytes.len() <= CLIENT_OPTION_REQ_HDR_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < CLIENT_OPTION_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -7875,6 +7886,48 @@ test "issue_1201_bmod_client_clip_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1185_bmod_ui_client_session_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_INPUT_WRITE)
+    let ctx_no_ui: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_INPUT_WRITE)
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.client_session(CLIENT_SESSION_CONNECT, "127.0.0.1:25565")
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CLIENT_SESSION)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 23u64
+            assert wire.get_u32_le(req.view_of(), 0u64) == CLIENT_SESSION_CONNECT.to_u32()
+            assert wire.get_u32_le(req.view_of(), 4u64) == 15u32
+            assert std.bytes.eq(req.view_of()[8u64..23u64], "127.0.0.1:25565")
+
+            assert Ui.client_session(CLIENT_SESSION_DISCONNECT, "")
+            let dreq: Vec<u8> = mock_last_req(s)
+            assert dreq.len() == 8u64 && wire.get_u32_le(dreq.view_of(), 0u64) == 1u32 && wire.get_u32_le(dreq.view_of(), 4u64) == 0u32
+
+            // Invalid arguments fail locally without invoking the vtable.
+            let before_bad: u64 = mock_call_count(s)
+            assert !Ui.client_session(CLIENT_SESSION_CONNECT, "user@example.com")
+            assert !Ui.client_session(CLIENT_SESSION_CONNECT, "http://example.com")
+            assert !Ui.client_session(CLIENT_SESSION_CONNECT, "example.com?k=v")
+            assert !Ui.client_session(CLIENT_SESSION_QUIT, "localhost")
+            assert !Ui.client_session(3u8, "")
+            assert mock_call_count(s) == before_bad
+
+            // Runtime SVC_ERR_DENIED returns false and records SdkCallFailure.
+            assert !Ui.client_session(CLIENT_SESSION_CONNECT, "deny.example")
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_UI_CLIENT_SESSION && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no_ui) } {
+            assert !Ui.client_session(CLIENT_SESSION_QUIT, "")
         }
         assert mock_call_count(s) == before_no
     }

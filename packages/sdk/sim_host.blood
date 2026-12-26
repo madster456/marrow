@@ -2176,6 +2176,8 @@ pub struct SimState {
     pub hud_bars: Option<HudBarsInfo>
     /// Last `HUD_SUPPRESS_*` bitmask set via `Ui.set_hud_suppress`.
     pub hud_suppress_mask: u32
+    /// Chat message sequence numbers hidden with `Ui.hide_client_message`, in call order.
+    pub hidden_messages: Vec<u64>
     /// Simulated `Ui.client_text` entries.
     pub client_texts: Vec<SimClientText>
     /// Last clamped vertical HUD inset offsets (`HUD_INSET_*`) set via `Ui.set_hud_inset`.
@@ -2942,6 +2944,7 @@ pub fn SimState.new() -> SimState {
         hud_phase_ctx: .None
         hud_bars: .None
         hud_suppress_mask: 0u32
+        hidden_messages: Vec.new<u64>()
         client_texts: Vec.new<SimClientText>()
         hud_insets: [0i32; 3]
         hud_phase_draws: Vec.new<HudPhaseDraw>()
@@ -3510,6 +3513,15 @@ pub fn sim_push_client_message_locked(
         st.hud.msg_len += 1u64
     } else {
         let slot: u64 = st.hud.msg_head
+        let discarded: u64 = st.hud.messages[slot].meta.seq
+        let i: u64 = 0u64
+        while i < st.hidden_messages.len() {
+            if st.hidden_messages[i] == discarded {
+                let _ = try { let _seq = st.hidden_messages.remove(i)?; true } catch { std.NotFound { .. } => false }
+                break
+            }
+            i += 1u64
+        }
         st.hud.messages[slot] = move entry
         st.hud.msg_head = (slot + 1u64) % cap
     }
@@ -3538,6 +3550,18 @@ pub fn sim_find_client_message_locked(st: SimState, after_seq: u64) -> Option<u6
         return .None
     }
     .Some((st.hud.msg_head + lo) % cap)
+}
+
+/// Hides one simulated chat or system message, returning whether it was present and not yet hidden.
+pub fn sim_hide_client_message_locked(mut st: SimState, seq: u64) -> bool {
+    if seq == 0u64 { return false }
+    let .Some(idx) = sim_find_client_message_locked(st, seq - 1u64) else { return false }
+    let meta: ClientMessage = st.hud.messages[idx].meta
+    if meta.seq != seq || (meta.kind != MSG_KIND_CHAT && meta.kind != MSG_KIND_SYSTEM) || st.hidden_messages.contains(seq) {
+        return false
+    }
+    st.hidden_messages.push(seq)
+    true
 }
 
 /// Appends one simulated block change to `st.block_changes`, returning its assigned `seq`.

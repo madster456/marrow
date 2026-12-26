@@ -282,6 +282,7 @@ pub fn rt_hud_clear_local(mut b: HostBridge) {
     b.hud.messages.clear()
     b.hud.msg_head = 0u64
     b.hud.msg_len = 0u64
+    b.sim.hidden_messages.clear()
     b.hud.boss_bars.clear()
     b.hud.sidebar.clear()
     rt_hud_clear_player_tab(mut b.hud)

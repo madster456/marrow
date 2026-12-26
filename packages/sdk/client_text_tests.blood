@@ -161,3 +161,67 @@ test "client_text_copies_at_most_max_bytes" {
         assert out[CLIENT_TEXT_MAX_BYTES] == 0u8
     }
 }
+
+test "hide_client_message_sim_host_behavior_and_cleanup" {
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let sys_seq: u64 = sim_push_client_message(s, MSG_KIND_SYSTEM, 0u64, 0u64, "+5 coins")
+    let chat_seq: u64 = sim_push_client_message(s, MSG_KIND_CHAT, 1u64, 2u64, "hello")
+    let bar_seq: u64 = sim_push_client_message(s, MSG_KIND_ACTIONBAR, 0u64, 0u64, "100 HP")
+    let title_seq: u64 = sim_push_client_message(s, MSG_KIND_TITLE, 0u64, 0u64, "Title")
+    let sub_seq: u64 = sim_push_client_message(s, MSG_KIND_SUBTITLE, 0u64, 0u64, "Sub")
+    let runs: Vec<u8> = Vec.new<u8>()
+    encode_text_run(mut runs, "+5 coins", .Some(0xFFAA00u32), 0u8, "")
+    sim_set_client_text(s, CLIENT_TEXT_MESSAGE, sys_seq, runs.view_of())
+
+    provide { SimHost(s) } {
+        assert Ui.hide_client_message(sys_seq)
+        assert !Ui.hide_client_message(sys_seq)
+        assert Ui.hide_client_message(chat_seq)
+        assert !Ui.hide_client_message(bar_seq)
+        assert !Ui.hide_client_message(title_seq)
+        assert !Ui.hide_client_message(sub_seq)
+        assert !Ui.hide_client_message(0u64)
+        assert !Ui.hide_client_message(sub_seq + 1u64)
+        // Hidden messages stay readable via client_message_next and client_text.
+        let buf: [u8; 32] = [0u8; 32]
+        let .Some(m) = Ui.client_message_next(sys_seq - 1u64, mut buf) else { assert false; return }
+        assert m.seq == sys_seq
+        let rbuf: [u8; 64] = [0u8; 64]
+        assert Ui.client_text(CLIENT_TEXT_MESSAGE, sys_seq, mut rbuf) == runs.len().to_u32()
+    }
+
+    // Without .Hud, hiding returns false.
+    let later_seq: u64 = sim_push_client_message(s, MSG_KIND_CHAT, 0u64, 0u64, "gated")
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = 0u64
+    })
+    provide { SimHost(s) } {
+        assert !Ui.hide_client_message(later_seq)
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+    })
+
+    // Ring wrap evicts discarded seq from hidden_messages.
+    let k: u32 = 0u32
+    while k < CLIENT_MESSAGE_RING_CAP {
+        let _ = sim_push_client_message(s, MSG_KIND_SYSTEM, 0u64, 0u64, "fill")
+        k += 1u32
+    }
+    let after_wrap: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.hidden_messages.len()
+    })
+    assert after_wrap == 0u64
+
+    // sim_clear_client_hud clears hidden_messages on simulated disconnect.
+    let fresh: u64 = sim_push_client_message(s, MSG_KIND_SYSTEM, 0u64, 0u64, "fresh")
+    provide { SimHost(s) } {
+        assert Ui.hide_client_message(fresh)
+    }
+    sim_clear_client_hud(s)
+    let after_clear: u64 = std.sync.Shared.with_mutex<SimState, u64>(s, |mut st: SimState| -> u64 {
+        st.hidden_messages.len()
+    })
+    assert after_clear == 0u64
+}

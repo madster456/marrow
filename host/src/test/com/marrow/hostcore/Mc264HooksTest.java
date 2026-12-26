@@ -12143,8 +12143,20 @@ public final class Mc264HooksTest {
                         check(methodInvokes(patched, "aiStep", "()V")
                                 .contains(Mc264Hooks.ENTITY_TRAITS_CLIENT + ".onLocalPlayerAiStep"),
                             "patched 26.4.1 LocalPlayer.aiStep calls onLocalPlayerAiStep");
+                        check(methodInvokes(patched, "refreshChatAbilities", "()V")
+                                .contains(Mc264Hooks.ADAPTER + ".onChatAbilitiesRefreshed"),
+                            "patched 26.4.1 LocalPlayer.refreshChatAbilities calls onChatAbilitiesRefreshed");
                         check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
                             "dedicated server skips patching 26.4.1 LocalPlayer");
+                    } else if (Mc264Hooks.CLS_CHAT_COMPONENT.equals(internal)) {
+                        check(methodInvokes(patched, "logChatMessage", "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V")
+                                .contains(Mc264Hooks.ADAPTER + ".onChatMessageDisplayed"),
+                            "patched 26.4.1 ChatComponent.logChatMessage calls onChatMessageDisplayed");
+                        check(methodInvokes(patched, "clearMessages", "(Z)V")
+                                .contains(Mc264Hooks.ADAPTER + ".onChatMessagesCleared"),
+                            "patched 26.4.1 ChatComponent.clearMessages calls onChatMessagesCleared");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 ChatComponent");
                     } else if (Mc264Hooks.CLS_EQUIPMENT_LAYER_RENDERER.equals(internal)) {
                         String renderDesc = "(Lnet/minecraft/client/resources/model/EquipmentClientInfo$LayerType;"
                             + "Lnet/minecraft/resources/ResourceKey;"

@@ -1457,6 +1457,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         itemComponents.setClientTextHandler(null);
         if (styledText != null) {
+            styledText.clearHidden(client);
             styledText.clearMessages();
         }
         watchedRedstone.clear();
@@ -9677,7 +9678,24 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             : com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SYSTEM;
         long sh = (isPlayer && sender != null) ? sender.getMostSignificantBits() : 0L;
         long sl = (isPlayer && sender != null) ? sender.getLeastSignificantBits() : 0L;
-        ad.recordClientMessage(kind, sh, sl, message.content());
+        ad.recordClientMessage(kind, sh, sl, message.content(), message);
+    }
+
+    /** Tail hook on {@code ChatComponent.clearMessages(boolean)}; drops hidden-chat tracking. */
+    public static void onChatMessagesCleared() {
+        Mc264Adapter ad = active;
+        if (ad != null && ad.styledText != null) {
+            Minecraft mc = ad.client != null ? ad.client : Minecraft.getInstance();
+            ad.styledText.clearHidden(mc);
+        }
+    }
+
+    /** Tail hook on {@code LocalPlayer.refreshChatAbilities()}, which just set vanilla's chat filter. */
+    public static void onChatAbilitiesRefreshed(net.minecraft.client.player.LocalPlayer player) {
+        Mc264Adapter ad = active;
+        if (ad != null && ad.styledText != null) {
+            ad.styledText.applyHidden(Minecraft.getInstance(), player);
+        }
     }
 
     /** Tail hook on {@code Hud.setOverlayMessage(Component, boolean)}. */
@@ -9686,7 +9704,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || message == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_ACTIONBAR, 0L, 0L, message);
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_ACTIONBAR, 0L, 0L, message, null);
     }
 
     /** Tail hook on {@code Hud.setTitle(Component)}. */
@@ -9695,7 +9713,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || title == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_TITLE, 0L, 0L, title);
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_TITLE, 0L, 0L, title, null);
     }
 
     /** Tail hook on {@code Hud.setSubtitle(Component)}. */
@@ -9704,13 +9722,19 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || subtitle == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SUBTITLE, 0L, 0L, subtitle);
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SUBTITLE, 0L, 0L, subtitle, null);
     }
 
-    private void recordClientMessage(int kind, long senderHi, long senderLo, Component text) {
+    private void recordClientMessage(
+        int kind,
+        long senderHi,
+        long senderLo,
+        Component text,
+        net.minecraft.client.multiplayer.chat.GuiMessage chat
+    ) {
         long seq = runtime.recordClientMessage(kind, senderHi, senderLo, plainHudText(text));
         if (seq != 0L && styledText != null && text != null) {
-            styledText.retainMessage(seq, text);
+            styledText.retainMessage(seq, text, chat);
         }
     }
 
@@ -9719,6 +9743,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         Mc264Adapter ad = active;
         if (ad == null) {
             return;
+        }
+        if (ad.styledText != null) {
+            ad.styledText.clearHidden(ad.client != null ? ad.client : Minecraft.getInstance());
         }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
@@ -10296,6 +10323,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.localCrosshair = CrosshairSnapshot.NONE;
         ad.localView = Mc264EntityInspect.LocalViewSnapshot.NONE;
         ad.clientSenses.clear();
+        if (ad.styledText != null) {
+            ad.styledText.clearHidden(mc != null ? mc : ad.client);
+        }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
         }
@@ -10458,6 +10488,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         ad.serverTerrainIngestWasActive = false;
         ad.lastClientLevel = null;
         ad.clientSenses.clear();
+        if (ad.styledText != null) {
+            ad.styledText.clearHidden(mc != null ? mc : ad.client);
+        }
         if (ad.playerTab != null) {
             ad.playerTab.clear();
         }
@@ -12843,6 +12876,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                     || hadClientMeta
                     || ad.chunkIngestQueue.emittedColumnCount() > 0
                     || ad.chunkIngestQueue.pendingUnloadCount() > 0)) {
+                if (ad.styledText != null) {
+                    ad.styledText.clearHidden(ad.client);
+                }
                 if (ad.playerTab != null) {
                     ad.playerTab.clear();
                 }

@@ -1428,6 +1428,18 @@ pub shareable service Ui {
     /// truncated message. The queue holds up to `CLIENT_MESSAGE_RING_CAP` messages and is cleared on
     /// disconnect; a gap in `seq` means older or dropped messages were missed.
     fn client_message_next(after_seq: u64, mut text: [u8]) -> Option<ClientMessage>
+    /// Hides the displayed chat or system message `seq` (from `client_message_next`) from vanilla's
+    /// chat box on this client by narrowing `ChatComponent`'s visible-message filter, and returns
+    /// `true` if it was in the chat box and is now hidden. Other mods still read it through
+    /// `client_message_next` and `client_text`, and it stays in `latest.log` and the abuse-reporting
+    /// chat log. Returns `false` for `0`, unknown, expired, cleared, or already-hidden `seq` values,
+    /// and for action bar, title, or subtitle messages. Hidden entries stay hidden until chat is
+    /// cleared or the client disconnects (including after mod unload). Vanilla rebuilds the chat box
+    /// when its filter changes, so an open chat scrolled up jumps to its oldest message.
+    ///
+    /// Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods not verified in
+    /// the player's local baseline with `SVC_ERR_DENIED`.
+    fn hide_client_message(seq: u64) -> bool
     /// Reads the active client boss bar at 0-based `index` (in display order, up to
     /// `BOSS_BAR_MAX_COUNT`), returning `(name_len, progress, color)` or `.None` when absent
     /// (and always `.None` on a dedicated server).

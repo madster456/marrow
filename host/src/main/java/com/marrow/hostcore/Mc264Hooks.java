@@ -3947,7 +3947,10 @@ public final class Mc264Hooks {
             // logChatMessage runs inside addMessage strictly after visibleMessageFilter passes.
             Hook.head("logChatMessage", "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V",
                 ADAPTER, "onChatMessageDisplayed", "(Lnet/minecraft/client/multiplayer/chat/GuiMessage;)V",
-                Arg.aload(1))
+                Arg.aload(1)),
+            // Drops hidden-message tracking and restores vanilla's filter on F3+D and disconnect.
+            Hook.tail("clearMessages", "(Z)V",
+                ADAPTER, "onChatMessagesCleared", "()V")
         )),
         Map.entry(CLS_BOSS_HEALTH_OVERLAY, List.of(
             Hook.tail("update", "(Lnet/minecraft/network/protocol/game/ClientboundBossEventPacket;)V",
@@ -4388,6 +4391,10 @@ public final class Mc264Hooks {
                 "()V",
                 ENTITY_TRAITS_CLIENT, "onLocalPlayerAiStep",
                 "(Lnet/minecraft/client/player/LocalPlayer;)V",
+                Arg.THIS),
+            // Reapplies Ui.hide_client_message narrowing after vanilla replaces its chat filter.
+            Hook.tail("refreshChatAbilities", "()V",
+                ADAPTER, "onChatAbilitiesRefreshed", "(Lnet/minecraft/client/player/LocalPlayer;)V",
                 Arg.THIS)
         )),
         Map.entry(CLS_LIGHTMAP, List.of(

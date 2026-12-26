@@ -9105,6 +9105,11 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             true
         })
     }
+    fn hide_client_message(seq: u64) -> bool {
+        std.sync.Shared.with_mutex<SimState, bool>(s, |mut st: SimState| -> bool {
+            (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_client_message_locked(mut st, seq)
+        })
+    }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         if !client_text_index_valid(source, index) {
             return 0u32
@@ -13535,6 +13540,7 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.messages.clear()
         st.hud.msg_head = 0u64
         st.hud.msg_len = 0u64
+        st.hidden_messages.clear()
         st.hud.boss_bars.clear()
         st.hud.sidebar.clear()
         st.hud.player_tab.clear()

@@ -1069,6 +1069,16 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x0588u32 => {
+            if in_bytes.len() != 8u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 1u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let seq: u64 = wire.get_u64_le(in_bytes, 0u64)
+            if seq == 99u64 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            let _ = encode_bool_resp(mut out, seq == 7u64)
+            mock_finish(lm, 1u64)
+        },
         0x0587u32 => {
             if in_bytes.len() != CLIENT_TEXT_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
             if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
@@ -7672,6 +7682,42 @@ test "issue_1179_bmod_ui_client_text_wire_and_gates" {
         provide { marrow.Ui = BmodUiLayer(unbound) } {
             let out: [u8; 16] = [0u8; 16]
             assert Ui.client_text(CLIENT_TEXT_MESSAGE, 7u64, mut out) == 0u32
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1180_bmod_ui_hide_client_message_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            assert Ui.hide_client_message(7u64)
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_HIDE_CLIENT_MESSAGE)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 8u64 && wire.get_u64_le(req.view_of(), 0u64) == 7u64
+            assert !Ui.hide_client_message(8u64)
+            assert !Ui.hide_client_message(0u64)
+            assert !Ui.hide_client_message(99u64)
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64
+        assert errs[0u64].op == OP_UI_HIDE_CLIENT_MESSAGE && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            assert !Ui.hide_client_message(7u64)
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            assert !Ui.hide_client_message(7u64)
         }
         assert mock_call_count(s) == before_no
     }

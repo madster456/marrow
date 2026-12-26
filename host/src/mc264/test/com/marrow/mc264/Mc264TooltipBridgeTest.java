@@ -24,6 +24,8 @@ import net.minecraft.core.component.DataComponentInitializers;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.data.registries.VanillaRegistries;
+import net.minecraft.client.multiplayer.chat.GuiMessage;
+import net.minecraft.client.multiplayer.chat.GuiMessageSource;
 import net.minecraft.network.chat.Component;
 import net.minecraft.network.chat.Style;
 import net.minecraft.resources.Identifier;
@@ -198,11 +200,11 @@ public final class Mc264TooltipBridgeTest {
             check(tab.text(0L) == null && tab.text(1L) == null, "tab clear drops header/footer");
 
             Mc264ClientText ct = new Mc264ClientText(null, tab);
-            ct.retainMessage(0L, Component.literal("ignored"));
-            ct.retainMessage(1L, null);
+            ct.retainMessage(0L, Component.literal("ignored"), null);
+            ct.retainMessage(1L, null, null);
             check(ct.message(0L) == null && ct.message(1L) == null, "seq 0 and null text ignored");
             for (long seq = 1L; seq <= Mc264ClientText.MESSAGE_CAP + 1L; seq++) {
-                ct.retainMessage(seq, Component.literal("m" + seq));
+                ct.retainMessage(seq, Component.literal("m" + seq), null);
             }
             check(ct.message(1L) == null, "oldest message evicted past 256");
             checkEq("m2", ct.message(2L).getString(), "seq 2 retained");
@@ -231,7 +233,81 @@ public final class Mc264TooltipBridgeTest {
             req[0] = (byte) 0xFF;
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 255");
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
+            runHiddenMessageChecks();
             return checks;
+        }
+
+        private static void runHiddenMessageChecks() {
+            Mc264ClientText text = new Mc264ClientText(null, null);
+            GuiMessage first = chatMsg("first");
+            GuiMessage second = chatMsg("second");
+            GuiMessage secondDup = chatMsg("second");
+            text.retainMessage(1L, first.content(), first);
+            text.retainMessage(2L, Component.literal("title"), null);
+            text.retainMessage(3L, second.content(), second);
+            checkEq(false, text.markHidden(0L), "hide: seq 0 rejected");
+            checkEq(false, text.markHidden(2L), "hide: non-chat (title/actionbar) rejected");
+            checkEq(false, text.markHidden(9L), "hide: unknown seq rejected");
+            checkEq(true, text.markHidden(3L), "hide: chat message hidden");
+            checkEq(false, text.markHidden(3L), "hide: already-hidden returns false");
+            check(text.isHidden(second) && !text.isHidden(first) && !text.isHidden(secondDup),
+                "hide: matches strictly by GuiMessage identity");
+            checkEq("second", text.message(3L).getString(), "hide: retained text stays readable for Ui.client_text");
+
+            // Push 99 more chat messages -> first (order 1) drops out of 100-msg window; second (order 2) stays.
+            for (int i = 0; i < Mc264ClientText.CHAT_CAP - 1; i++) {
+                GuiMessage more = chatMsg("more");
+                text.retainMessage(10L + i, more.content(), more);
+            }
+            checkEq(false, text.markHidden(1L), "hide: oldest message past 100-cap rejected");
+            checkEq(true, text.isHidden(second), "hide: 100th-newest message stays hidden");
+            // One more chat message eagerly prunes `second` from `hidden` without another markHidden call.
+            GuiMessage tip = chatMsg("tip");
+            text.retainMessage(200L, tip.content(), tip);
+            checkEq(false, text.isHidden(second), "hide: expired entry eagerly pruned on retainMessage");
+            checkEq(0, text.hiddenCount(), "hide: hiddenCount drops to 0 after eviction");
+
+            // clearMessages (HUD mirror pause) preserves hidden; clearHidden (F3+D / disconnect) invalidates old seqs.
+            GuiMessage kept = chatMsg("kept");
+            GuiMessage unhidden = chatMsg("unhidden");
+            text.retainMessage(201L, kept.content(), kept);
+            text.retainMessage(202L, unhidden.content(), unhidden);
+            checkEq(true, text.markHidden(201L), "hide: kept hidden");
+            text.clearHidden(null);
+            checkEq(false, text.isHidden(kept), "hide: clearHidden drops hidden entries");
+            checkEq(false, text.markHidden(202L), "hide: pre-clear message returns false after F3+D");
+            checkEq("unhidden", text.message(202L).getString(), "hide: F3+D keeps Ui.client_text entry");
+
+            GuiMessage afterClear = chatMsg("after");
+            text.retainMessage(203L, afterClear.content(), afterClear);
+            checkEq(true, text.markHidden(203L), "hide: post-clear message can be hidden");
+            text.clearMessages();
+            checkEq(true, text.isHidden(afterClear), "hide: stays hidden across clearMessages until clearHidden");
+            text.clearHidden(null);
+            checkEq(0, text.hiddenCount(), "hide: disconnect/uninstall clears hidden");
+
+            // Filter restoration preserves saved vanilla filter when mc.player is already null.
+            java.util.function.Predicate<GuiMessage> active = m -> false;
+            java.util.function.Predicate<GuiMessage> saved = m -> m.source() == GuiMessageSource.SYSTEM_CLIENT;
+            check(Mc264ClientText.selectRestoreFilter(active, saved) == active, "hide: prefers active player filter");
+            check(Mc264ClientText.selectRestoreFilter(null, saved) == saved, "hide: preserves saved filter when player is null");
+            check(Mc264ClientText.selectRestoreFilter(null, null).test(first), "hide: defaults to allow-all only when both null");
+
+            // Request validation (before touching Minecraft.getInstance()).
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, text.handle(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, null, new byte[1]),
+                "hide: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, text.handle(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, new byte[8], null),
+                "hide: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, text.handle(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, new byte[7], new byte[1]),
+                "hide: reject short in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, text.handle(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, new byte[9], new byte[1]),
+                "hide: reject long in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, text.handle(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, new byte[8], new byte[0]),
+                "hide: reject empty out");
+        }
+
+        private static GuiMessage chatMsg(String text) {
+            return new GuiMessage(0, Component.literal(text), null, GuiMessageSource.SYSTEM_SERVER, null);
         }
     }
 

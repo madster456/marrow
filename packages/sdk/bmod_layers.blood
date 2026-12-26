@@ -4160,6 +4160,11 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         wire.put_u32_le(mut req, 0u64, mask)
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_SET_HUD_SUPPRESS, req)
     }
+    fn hide_client_message(seq: u64) -> bool {
+        let req: [u8; 8] = [0u8; 8]
+        wire.put_u64_le(mut req, 0u64, seq)
+        bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIDE_CLIENT_MESSAGE, req)
+    }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, source, index, mut out)
     }

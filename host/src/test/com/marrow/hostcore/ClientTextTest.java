@@ -177,7 +177,9 @@ public final class ClientTextTest {
             "net/minecraft/client/User.getSessionId",
             "net/minecraft/network/chat/Style.getClickEvent",
             "net/minecraft/network/chat/Style.getHoverEvent",
-            "net/minecraft/network/chat/Style.getInsertion"
+            "net/minecraft/network/chat/Style.getInsertion",
+            "net/minecraft/client/gui/components/ChatComponent.deleteMessage",
+            "net/minecraft/client/gui/components/ChatComponent.clearMessages"
         )) {
             check(!ctCalls.contains(forbidden), "Mc264ClientText never calls " + forbidden);
         }
@@ -189,7 +191,12 @@ public final class ClientTextTest {
                 && !call.equals("java/lang/Class.getMethod")
                 && !call.equals("java/lang/Class.getField"),
                 "Mc264ClientText uses zero reflection: " + call);
+            check(!call.startsWith("net/minecraft/client/multiplayer/chat/ChatLog")
+                && !call.startsWith("net/minecraft/client/multiplayer/chat/report/"),
+                "Mc264ClientText never touches ChatLog or abuse reporting: " + call);
         }
+        check(ctCalls.contains("net/minecraft/client/gui/components/ChatComponent.setVisibleMessageFilter"),
+            "Mc264ClientText narrows ChatComponent.setVisibleMessageFilter");
         check(ctCalls.contains("com/marrow/mc264/TextDisplayAccess.marrow$getText"),
             "Mc264ClientText reads Display.TextDisplay via TextDisplayAccess.marrow$getText");
         check(ctCalls.contains("com/marrow/mc264/Mc264TooltipBridge.styledHoverNameSuppressed"),
@@ -214,6 +221,7 @@ public final class ClientTextTest {
 
     private static void testStyledClientTextConstants() {
         check(HostQueryCodec.OP_CLIENT_TEXT == 44, "OP_CLIENT_TEXT == 44");
+        check(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45, "OP_HIDE_CLIENT_MESSAGE == 45");
         check(HostQueryCodec.CLIENT_TEXT_REQ_BYTES == 16, "CLIENT_TEXT_REQ_BYTES == 16");
         check(HostQueryCodec.CLIENT_TEXT_MAX_BYTES == 65_532, "CLIENT_TEXT_MAX_BYTES == 65532");
         check(4 + HostQueryCodec.CLIENT_TEXT_MAX_BYTES <= HostQueryCodec.MAX_BUFFER_BYTES,

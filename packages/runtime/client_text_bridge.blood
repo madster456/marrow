@@ -1,9 +1,11 @@
 namespace runtime
 
-// Runtime bridge for styled client text (`Ui.client_text`, `HostQueryCodec` op 44).
+// Runtime bridge for client text (`Ui.client_text` and `Ui.hide_client_message`, `HostQueryCodec` ops 44..45).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
+/// `HostQueryCodec.OP_HIDE_CLIENT_MESSAGE = 45`.
+pub const HQ_HIDE_CLIENT_MESSAGE: u32 = 45u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -53,4 +55,83 @@ priv fn rt_dispatch_ui_client_text(
     wire.put_u32_le(mut bm, 0u64, total)
     let n: u64 = if total.to_u64() < want { total.to_u64() } else { want }
     svc_reply_bytes(out_ptr, out_cap, buf.view_of()[0u64..(4u64 + n)])
+}
+
+/// Returns `true` when `mod_slot` is a remote server-pushed mod (in `server_mod_ids` and not in
+/// `local_mod_ids`), disabled/quarantined, or missing a registered mod identity during a remote
+/// session. Matches the remote-mod boundary used by `HUD_SUPPRESS_SCREEN`.
+@budget(max_heap_allocs: 0)
+priv fn rt_is_remote_pushed_mod_slot(b: HostBridge, mod_slot: u32) -> bool {
+    if !b.mod_cfg.remote_session {
+        return false
+    }
+    let has_id: bool = false
+    if svc_find_mod_meta_idx(b.mods, mod_slot) is .Some(mi) {
+        if !b.mods[mi].enabled || b.mods[mi].quarantined {
+            return true
+        }
+        if b.mods[mi].id.len() > 0u64 {
+            has_id = true
+            if b.mod_cfg.server_mod_ids.contains(b.mods[mi].id)
+                && !b.mod_cfg.local_mod_ids.contains(b.mods[mi].id)
+            {
+                return true
+            }
+        }
+    }
+    let su: u64 = mod_slot.to_u64()
+    if su < b.mod_ids.len() && b.mod_ids[su].len() > 0u64 {
+        has_id = true
+        if b.mod_cfg.server_mod_ids.contains(b.mod_ids[su])
+            && !b.mod_cfg.local_mod_ids.contains(b.mod_ids[su])
+        {
+            return true
+        }
+    }
+    !has_id
+}
+
+/// Dispatches `OP_UI_HIDE_CLIENT_MESSAGE` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_hide_client_message(
+    bh: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let b_bx0: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl0: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx0)
+    let denied: bool = b_sl0[0u64].is_server_hook
+        || svc_recipes_is_dedicated_server(b_sl0[0u64])
+        || rt_is_remote_pushed_mod_slot(b_sl0[0u64], mod_slot)
+    let sim_mode: u8 = b_sl0[0u64].sim_cmd_mode
+    let sink_h: u64 = b_sl0[0u64].sim_sink_handle
+    let live: bool = sys.SysC.msys_host_query_get_fn() != 0u64
+    rt_box_put<HostBridge>(bh, move b_bx0)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    if in_len != 8u32 || in_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap < 1u32 { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let req: [u8; 8] = [0u8; 8]
+    sys.SysC.msys_mem_copy(in_ptr, mut req)
+    let seq: u64 = wire.get_u64_le(req, 0u64)
+    if seq == 0u64 {
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if sim_mode != SIM_CMD_LIVE {
+        rt_sim_sink_note_suppressed(sink_h)
+        return svc_reply_bool(out_ptr, out_cap, false)
+    }
+    if live {
+        let resp: [u8; 1] = [0u8; 1]
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_HIDE_CLIENT_MESSAGE, req, mut resp)
+        return svc_reply_bool(out_ptr, out_cap, rc == 1i64 && resp[0u64] == 1u8)
+    }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let ok: bool = marrow.sim_hide_client_message_locked(mut b_sl[0u64].sim, seq)
+    rt_box_put<HostBridge>(bh, move b_bx)
+    svc_reply_bool(out_ptr, out_cap, ok)
 }

@@ -48,6 +48,9 @@ pub fn client_text_needs_world_read(source: u8) -> bool {
 
 @budget(max_heap_allocs: 0)
 priv fn client_text_index_valid(source: u8, index: u64) -> bool {
+    if source >= SIM_TEXT_SCOREBOARD && source < SIM_TEXT_SCOREBOARD + SCOREBOARD_SLOT_COUNT {
+        return index == 0u64
+    }
     if source >= CLIENT_TEXT_SOURCE_COUNT {
         return false
     }
@@ -146,9 +149,12 @@ pub fn encode_text_run(mut out: Vec<u8>, text: str, rgb: Option<u32>, style_flag
     for b in tb { out.push(b) }
 }
 
-/// One simulated `Ui.client_text` entry stored in `SimState`.
+/// `SimClientText.source` of scoreboard slot `0`; the other slots follow.
+pub const SIM_TEXT_SCOREBOARD: u8 = 0x80u8
+
+/// One simulated `Ui.client_text` or `Ui.scoreboard` entry stored in `SimState`.
 pub struct SimClientText {
-    /// `CLIENT_TEXT_*` source.
+    /// `CLIENT_TEXT_*` source, or `SIM_TEXT_SCOREBOARD` plus the display slot.
     pub source: u8
     /// Index within `source`.
     pub index: u64
@@ -239,12 +245,14 @@ priv fn sim_client_text_clone_prefix(st: SimState, source: u8, index: u64, cap: 
     (0u32, Vec.new<u8>())
 }
 
-priv fn bmod_call_client_text(ctx: VtableCallCtx, source: u8, index: u64, mut out: [u8]) -> u32 needs { VtableInvoker } {
+/// Calls `OP_UI_CLIENT_TEXT` or `OP_UI_SCOREBOARD`, which share one request and reply layout.
+priv fn bmod_call_client_text(ctx: VtableCallCtx, op: u32, source: u8, index: u64, mut out: [u8]) -> u32 needs { VtableInvoker } {
     if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
         return 0u32
     }
-    if source >= CLIENT_TEXT_SOURCE_COUNT {
-        VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, abi_vtable.SVC_ERR_BAD_ARG)
+    let source_count: u8 = if op == OP_UI_SCOREBOARD { SCOREBOARD_SLOT_COUNT } else { CLIENT_TEXT_SOURCE_COUNT }
+    if source >= source_count {
+        VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, op, abi_vtable.SVC_ERR_BAD_ARG)
         return 0u32
     }
     let want: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
@@ -254,13 +262,13 @@ priv fn bmod_call_client_text(ctx: VtableCallCtx, source: u8, index: u64, mut ou
     wire.put_u64_le(mut req, 8u64, index)
     if want <= 1020u64 {
         let resp: [u8; 1024] = [0u8; 1024]
-        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, req, mut resp[0u64..(4u64 + want)]) else {
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, op, req, mut resp[0u64..(4u64 + want)]) else {
             return 0u32
         }
         return bmod_decode_client_text(resp[0u64..n], mut out)
     }
     let resp: Vec<u8> = Vec.filled<u8>(4u64 + want, 0u8)
-    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, req, mut resp.view_of_mut()) else {
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, op, req, mut resp.view_of_mut()) else {
         return 0u32
     }
     bmod_decode_client_text(resp.view_of()[0u64..n], mut out)
@@ -287,5 +295,22 @@ priv fn bmod_decode_client_text(resp: [u8], mut out: [u8]) -> u32 {
         out[z] = 0u8
         z += 1u64
     }
+    total
+}
+
+/// Reads one simulated value like the host does, with the same capability checks.
+priv fn sim_client_text_host_read(s: std.sync.Shared<std.sync.Mutex<SimState>>, source: u8, index: u64, mut out: [u8]) -> u32 {
+    if !client_text_index_valid(source, index) {
+        return 0u32
+    }
+    let cap: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
+    let (total, data): (u32, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<u8>)>(s, |mut st: SimState| -> (u32, Vec<u8>) {
+        let need: u64 = abi_vtable.SVC_BIT_UI | (if client_text_needs_world_read(source) { abi_vtable.SVC_BIT_WORLD_READ } else { 0u64 })
+        if (st.host_caps_mask & need) != need {
+            return (0u32, Vec.new<u8>())
+        }
+        sim_client_text_clone_prefix(st, source, index, cap)
+    })
+    let _c: u64 = copy_bytes_into(data.view_of(), mut out)
     total
 }

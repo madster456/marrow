@@ -1,0 +1,41 @@
+namespace marrow
+
+test "scoreboard_codec_and_sim_host" {
+    let recs: Vec<u8> = Vec.new<u8>()
+    encode_score(mut recs, "kills", 2i32)
+    encode_score(mut recs, "Alex", 7i32)
+    encode_score(mut recs, "Steve", -1i32)
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    sim_set_scoreboard(s, SCOREBOARD_BELOW_NAME, recs.view_of())
+    provide { SimHost(s) } {
+        let out: [u8; 64] = [0u8; 64]
+        let total: u64 = Ui.scoreboard(SCOREBOARD_BELOW_NAME, mut out).to_u64()
+        assert total == recs.len()
+        let src: [u8] = out[0u64..total]
+        let .Some((head, a)) = decode_score_at(src, 0u64) else { assert false; return }
+        assert head.score == 2i32
+        assert std.bytes.eq(src[head.name_off..(head.name_off + head.name_len)], "kills")
+        let .Some((_, b)) = decode_score_at(src, a) else { assert false; return }
+        let .Some((last, end)) = decode_score_at(src, b) else { assert false; return }
+        assert last.score == -1i32
+        assert std.bytes.eq(src[last.name_off..(last.name_off + last.name_len)], "Steve")
+        assert end == total
+        assert decode_score_at(src, end) is .None
+        assert decode_score_at(src[0u64..(total - 1u64)], b) is .None
+        assert Ui.scoreboard(SCOREBOARD_SIDEBAR, mut out) == 0u32
+        assert Ui.scoreboard(SCOREBOARD_SLOT_COUNT, mut out) == 0u32
+        // A short buffer still reports the full length, and the cut record does not decode.
+        let short: [u8; 16] = [0u8; 16]
+        assert Ui.scoreboard(SCOREBOARD_BELOW_NAME, mut short).to_u64() == total
+        assert decode_score_at(short, a) is .None
+        out[head.name_off] = 0xFFu8
+        assert decode_score_at(out[0u64..total], 0u64) is .None
+        // An unknown slot must not reach the text that `Ui.client_text` returns.
+        sim_set_scoreboard(s, 128u8, recs.view_of())
+        assert Ui.client_text(CLIENT_TEXT_MESSAGE, 0u64, mut out) == 0u32
+        assert Ui.client_text(SIM_TEXT_SCOREBOARD + SCOREBOARD_BELOW_NAME, 0u64, mut out) == 0u32
+        sim_clear_client_hud(s)
+        assert Ui.scoreboard(SCOREBOARD_BELOW_NAME, mut out) == 0u32
+    }
+    std.sync.Shared.release_mutex(move s)
+}

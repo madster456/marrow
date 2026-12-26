@@ -36,6 +36,11 @@ import net.minecraft.world.item.Item;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.Items;
 import net.minecraft.world.item.TooltipFlag;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.ScoreHolder;
+import net.minecraft.world.scores.Scoreboard;
+import net.minecraft.world.scores.criteria.ObjectiveCriteria;
 
 /**
  * Direct-typed Minecraft {@code 26.4.1} unit tests for {@link Mc264TooltipBridge}
@@ -234,7 +239,25 @@ public final class Mc264TooltipBridgeTest {
             checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 255");
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
             runHiddenMessageChecks();
+            runScoreboardChecks(ct);
             return checks;
+        }
+
+        private static void runScoreboardChecks(Mc264ClientText ct) {
+            byte[] out = new byte[64];
+            byte[] req = new byte[Mc264ClientText.REQ_BYTES];
+            int op = HostQueryCodec.OP_SCOREBOARD;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, null, out), "scores reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, null), "scores reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[15], out), "scores reject short in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, new byte[3]), "scores reject short out");
+            for (int r : new int[] { 1, 2, 3, 8, 15 }) {
+                byte[] bad = new byte[Mc264ClientText.REQ_BYTES];
+                bad[r] = 1;
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, bad, out), "scores reject nonzero byte " + r);
+            }
+            req[0] = (byte) Mc264ClientText.SCOREBOARD_SLOT_COUNT;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, out), "scores reject slot 19");
         }
 
         private static void runHiddenMessageChecks() {
@@ -328,6 +351,30 @@ public final class Mc264TooltipBridgeTest {
             }
         }
 
+        private static void runScoreboardBoardChecks() {
+            checkEq(0, Mc264ClientText.encodeScores(null, DisplaySlot.LIST).length, "no scoreboard -> empty");
+
+            Scoreboard board = new Scoreboard();
+            Objective kills = board.addObjective("kills", ObjectiveCriteria.DUMMY, Component.literal("Kills"),
+                ObjectiveCriteria.RenderType.INTEGER, false, null);
+            board.getOrCreatePlayerScore(ScoreHolder.forNameOnly("Alex"), kills).set(3);
+            board.getOrCreatePlayerScore(ScoreHolder.forNameOnly("#hidden"), kills).set(9);
+            checkEq(0, Mc264ClientText.encodeScores(board, DisplaySlot.BELOW_NAME).length, "nothing shown -> empty");
+            board.setDisplayObjective(DisplaySlot.BELOW_NAME, kills);
+            ByteBuffer b = ByteBuffer.wrap(Mc264ClientText.encodeScores(board, DisplaySlot.BELOW_NAME))
+                .order(ByteOrder.LITTLE_ENDIAN);
+            checkEq(List.of("kills=2", "#hidden=9", "Alex=3"), List.of(score(b), score(b), score(b)),
+                "objective name with entry count, then all owners by score");
+            checkEq(0, b.remaining(), "no trailing score bytes");
+        }
+
+        private static String score(ByteBuffer b) {
+            int value = b.getInt();
+            byte[] name = new byte[b.getInt()];
+            b.get(name);
+            return new String(name, StandardCharsets.UTF_8) + "=" + value;
+        }
+
         static int runAll() throws Exception {
             SharedConstants.tryDetectVersion();
             Bootstrap.bootStrap();
@@ -337,6 +384,8 @@ public final class Mc264TooltipBridgeTest {
                 : BuiltInRegistries.DATA_COMPONENT_INITIALIZERS.build(regs)) {
                 p.apply();
             }
+
+            runScoreboardBoardChecks();
 
             // 1. RGBA (0xRRGGBBAA) -> ARGB (0xAARRGGBB).
             checkEq(0xCC112233, Mc264TooltipBridge.rgbaToArgb(0x112233CC), "rgbaToArgb");

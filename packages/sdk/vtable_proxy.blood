@@ -9110,20 +9110,17 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             (st.host_caps_mask & abi_vtable.SVC_BIT_UI) != 0u64 && sim_hide_client_message_locked(mut st, seq)
         })
     }
-    fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
-        if !client_text_index_valid(source, index) {
+    fn scoreboard(display_slot: u8, mut out: [u8]) -> u32 {
+        if display_slot >= SCOREBOARD_SLOT_COUNT {
             return 0u32
         }
-        let cap: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
-        let (total, data): (u32, Vec<u8>) = std.sync.Shared.with_mutex<SimState, (u32, Vec<u8>)>(s, |mut st: SimState| -> (u32, Vec<u8>) {
-            let need: u64 = abi_vtable.SVC_BIT_UI | (if client_text_needs_world_read(source) { abi_vtable.SVC_BIT_WORLD_READ } else { 0u64 })
-            if (st.host_caps_mask & need) != need {
-                return (0u32, Vec.new<u8>())
-            }
-            sim_client_text_clone_prefix(st, source, index, cap)
-        })
-        let _c: u64 = copy_bytes_into(data.view_of(), mut out)
-        total
+        sim_client_text_host_read(s, SIM_TEXT_SCOREBOARD + display_slot, 0u64, mut out)
+    }
+    fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
+        if source >= CLIENT_TEXT_SOURCE_COUNT {
+            return 0u32
+        }
+        sim_client_text_host_read(s, source, index, mut out)
     }
     fn set_hud_inset(target: u8, offset_px: i32) -> bool {
         if target >= HUD_INSET_COUNT {
@@ -13541,6 +13538,11 @@ pub fn sim_clear_client_hud(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
         st.hud.msg_head = 0u64
         st.hud.msg_len = 0u64
         st.hidden_messages.clear()
+        let i: u64 = 0u64
+        while i < st.client_texts.len() {
+            if st.client_texts[i].source >= SIM_TEXT_SCOREBOARD { st.client_texts[i].runs.clear() }
+            i += 1u64
+        }
         st.hud.boss_bars.clear()
         st.hud.sidebar.clear()
         st.hud.player_tab.clear()

@@ -2178,7 +2178,7 @@ pub struct SimState {
     pub hud_suppress_mask: u32
     /// Chat message sequence numbers hidden with `Ui.hide_client_message`, in call order.
     pub hidden_messages: Vec<u64>
-    /// Simulated `Ui.client_text` entries.
+    /// Simulated `Ui.client_text` and `Ui.scoreboard` entries.
     pub client_texts: Vec<SimClientText>
     /// Last clamped vertical HUD inset offsets (`HUD_INSET_*`) set via `Ui.set_hud_inset`.
     pub hud_insets: [i32; 3]

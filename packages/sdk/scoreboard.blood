@@ -1,0 +1,56 @@
+namespace marrow
+
+// Client scoreboard reads (`Ui.scoreboard`).
+//
+// Wire format: packed little-endian records with no header: `score: i32, name_len: u32, name`.
+
+/// `Ui.scoreboard` slot: the player tab list.
+pub const SCOREBOARD_LIST: u8 = 0u8
+/// `Ui.scoreboard` slot: the sidebar.
+pub const SCOREBOARD_SIDEBAR: u8 = 1u8
+/// `Ui.scoreboard` slot: the line below player names.
+pub const SCOREBOARD_BELOW_NAME: u8 = 2u8
+/// Number of vanilla display slots. Slots `3..=18` are the sidebars that only one team sees, in the color
+/// order of the vanilla color codes: `3` is black (`0`) and `18` is white (`f`).
+pub const SCOREBOARD_SLOT_COUNT: u8 = 19u8
+
+/// Zero-copy view of one record inside a `Ui.scoreboard` buffer.
+@derive(Copy, Eq)
+pub struct ScoreSpan {
+    /// Byte offset of the UTF-8 objective or owner name inside the buffer.
+    pub name_off: u64
+    /// Byte length of the name.
+    pub name_len: u64
+    /// Entry score, or the number of entries for the first record.
+    pub score: i32
+}
+
+/// Decodes the record that starts at `off` (initially `0`) and returns `(span, next_off)`, or `.None`
+/// at the end of `src` or when the record is truncated or not valid UTF-8.
+@budget(max_heap_allocs: 0)
+pub fn decode_score_at(src: [u8], off: u64) -> Option<(ScoreSpan, u64)> {
+    if off > src.len() || src.len() - off < 8u64 { return .None }
+    let name_len: u64 = wire.get_u32_le(src, off + 4u64).to_u64()
+    let name_off: u64 = off + 8u64
+    if name_len > src.len() - name_off { return .None }
+    let end: u64 = name_off + name_len
+    if !std.bytes.is_valid_utf8(src[name_off..end]) { return .None }
+    .Some((ScoreSpan { name_off, name_len, score: wire.get_i32_le(src, off) }, end))
+}
+
+/// Appends one encoded record to `out`, for example to feed `sim_set_scoreboard` in a test.
+pub fn encode_score(mut out: Vec<u8>, name: str, score: i32) {
+    let nb: [u8] = name
+    let hdr: [u8; 8] = [0u8; 8]
+    wire.put_i32_le(mut hdr, 0u64, score)
+    wire.put_u32_le(mut hdr, 4u64, nb.len().to_u32())
+    for b in hdr { out.push(b) }
+    for b in nb { out.push(b) }
+}
+
+/// Sets the encoded records that `Ui.scoreboard(display_slot, ..)` returns. Empty `records` read as absent,
+/// and an unknown `display_slot` is ignored.
+pub fn sim_set_scoreboard(s: std.sync.Shared<std.sync.Mutex<SimState>>, display_slot: u8, records: [u8]) {
+    if display_slot >= SCOREBOARD_SLOT_COUNT { return }
+    sim_set_client_text(s, SIM_TEXT_SCOREBOARD + display_slot, 0u64, records)
+}

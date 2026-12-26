@@ -133,6 +133,8 @@ public final class HostQueryCodec {
     public static final int OP_CLIENT_TEXT = 44;
     /** Client: hide one displayed chat or system message by its {@code MHD1} sequence number (8-byte u64 req, 1-byte bool resp). */
     public static final int OP_HIDE_CLIENT_MESSAGE = 45;
+    /** Client: read the objective name and every score of one display slot (4-byte u32 total header). */
+    public static final int OP_SCOREBOARD = 46;
 
     /** Request byte size for {@link #OP_CLIENT_TEXT}: {@code source: u8, zero: [u8; 3], want: u32, index: u64}. */
     public static final int CLIENT_TEXT_REQ_BYTES = 16;

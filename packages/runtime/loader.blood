@@ -12044,8 +12044,8 @@ priv fn svc_dispatch_with_handles_aux_raw(
     if svc_id == abi_vtable.SVC_UI && rt_is_ui_debug_op(op) {
         return rt_dispatch_ui_debug_svc(bh, granted_caps, mod_slot, op, in_ptr, in_len, out_ptr, out_cap)
     }
-    if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_CLIENT_TEXT {
-        return rt_dispatch_ui_client_text(bh, granted_caps, mod_slot, in_ptr, in_len, out_ptr, out_cap)
+    if svc_id == abi_vtable.SVC_UI && (op == marrow.OP_UI_CLIENT_TEXT || op == marrow.OP_UI_SCOREBOARD) {
+        return rt_dispatch_ui_client_text(bh, op, granted_caps, mod_slot, in_ptr, in_len, out_ptr, out_cap)
     }
     if svc_id == abi_vtable.SVC_UI && op == marrow.OP_UI_HIDE_CLIENT_MESSAGE {
         return rt_dispatch_ui_hide_client_message(bh, mod_slot, in_ptr, in_len, out_ptr, out_cap)

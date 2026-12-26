@@ -1,15 +1,19 @@
 namespace runtime
 
-// Runtime bridge for client text (`Ui.client_text` and `Ui.hide_client_message`, `HostQueryCodec` ops 44..45).
+// Runtime bridge for client text (`Ui.client_text`, `Ui.hide_client_message`, and `Ui.scoreboard`,
+// `HostQueryCodec` ops 44..46).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
 /// `HostQueryCodec.OP_HIDE_CLIENT_MESSAGE = 45`.
 pub const HQ_HIDE_CLIENT_MESSAGE: u32 = 45u32
+/// `HostQueryCodec.OP_SCOREBOARD = 46`.
+pub const HQ_SCOREBOARD: u32 = 46u32
 
-/// Dispatches `OP_UI_CLIENT_TEXT` directly from `svc_dispatch_with_handles_aux_raw`.
+/// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
     bh: u64,
+    op: u32,
     granted_caps: u64,
     mod_slot: u32,
     in_ptr: u64,
@@ -24,10 +28,14 @@ priv fn rt_dispatch_ui_client_text(
     let req: [u8; 16] = [0u8; 16]
     sys.SysC.msys_mem_copy(in_ptr, mut req)
     let source: u8 = req[0u64]
-    if source >= marrow.CLIENT_TEXT_SOURCE_COUNT || req[1u64] != 0u8 || req[2u64] != 0u8 || req[3u64] != 0u8 {
+    let scores: bool = op == marrow.OP_UI_SCOREBOARD
+    let source_count: u8 = if scores { marrow.SCOREBOARD_SLOT_COUNT } else { marrow.CLIENT_TEXT_SOURCE_COUNT }
+    if source >= source_count || req[1u64] != 0u8 || req[2u64] != 0u8 || req[3u64] != 0u8
+        || (scores && wire.get_u64_le(req, 8u64) != 0u64)
+    {
         return abi_vtable.SVC_ERR_BAD_ARG
     }
-    if marrow.client_text_needs_world_read(source) && (granted_caps & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
+    if !scores && marrow.client_text_needs_world_read(source) && (granted_caps & abi_vtable.SVC_BIT_WORLD_READ) == 0u64 {
         note_denied_service(bh, mod_slot, abi_vtable.SVC_WORLD_READ)
         return abi_vtable.SVC_ERR_DENIED
     }
@@ -40,7 +48,7 @@ priv fn rt_dispatch_ui_client_text(
     if live {
         // The host writes `total: u32` followed by up to `want` run bytes directly into `out_ptr`.
         let rcap: u32 = (4u64 + want).to_u32()
-        let rc: i64 = sys.SysC.msys_host_query_call_raw(HQ_CLIENT_TEXT, req, out_ptr, rcap)
+        let rc: i64 = sys.SysC.msys_host_query_call_raw(if scores { HQ_SCOREBOARD } else { HQ_CLIENT_TEXT }, req, out_ptr, rcap)
         if rc < 4i64 || rc > rcap.to_i64() {
             return svc_reply_u32(out_ptr, out_cap, 0u32)
         }
@@ -50,7 +58,8 @@ priv fn rt_dispatch_ui_client_text(
     let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
     let buf: Vec<u8> = Vec.filled<u8>(4u64 + want, 0u8)
     let bm: [u8] = buf.view_of_mut()
-    let total: u32 = marrow.sim_client_text_read(b_sl[0u64].sim, source, wire.get_u64_le(req, 8u64), mut bm[4u64..(4u64 + want)])
+    let sim_source: u8 = if scores { marrow.SIM_TEXT_SCOREBOARD + source } else { source }
+    let total: u32 = marrow.sim_client_text_read(b_sl[0u64].sim, sim_source, wire.get_u64_le(req, 8u64), mut bm[4u64..(4u64 + want)])
     rt_box_put<HostBridge>(bh, move b_bx)
     wire.put_u32_le(mut bm, 0u64, total)
     let n: u64 = if total.to_u64() < want { total.to_u64() } else { want }

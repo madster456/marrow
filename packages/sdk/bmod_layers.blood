@@ -4166,7 +4166,10 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
         bmod_call_bool(ctx, abi_vtable.SVC_UI, OP_UI_HIDE_CLIENT_MESSAGE, req)
     }
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
-        bmod_call_client_text(ctx, source, index, mut out)
+        bmod_call_client_text(ctx, OP_UI_CLIENT_TEXT, source, index, mut out)
+    }
+    fn scoreboard(display_slot: u8, mut out: [u8]) -> u32 {
+        bmod_call_client_text(ctx, OP_UI_SCOREBOARD, display_slot, 0u64, mut out)
     }
     fn set_hud_inset(target: u8, offset_px: i32) -> bool {
         if !bmod_can_call(ctx, abi_vtable.SVC_UI) {

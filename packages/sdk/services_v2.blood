@@ -1458,6 +1458,16 @@ pub shareable service Ui {
     /// plain UTF-8 bytes into `text`; `text_len` is the full retained byte length (up to
     /// `SIDEBAR_MAX_LINE_BYTES`).
     fn sidebar_line(index: u32, mut text: [u8]) -> Option<(u32, i32)>
+    /// Copies the objective shown in scoreboard `display_slot` (`SCOREBOARD_*`, or a team color slot
+    /// `3..=18`) into `out` as `(name, score)` records: first its internal name with the number of
+    /// entries, then every entry's owner with its score, sorted like the sidebar. Unlike `sidebar_line`
+    /// it includes hidden entries, is not cut to `SIDEBAR_MAX_LINES`, and owners are the raw scoreboard names.
+    /// Returns the full encoded byte length even when `out` is smaller (`0` when nothing is shown there), but
+    /// one call copies at most `CLIENT_TEXT_MAX_BYTES`. Decode with `decode_score_at`.
+    ///
+    /// Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`; an unknown
+    /// `display_slot` fails with `SVC_ERR_BAD_ARG`.
+    fn scoreboard(display_slot: u8, mut out: [u8]) -> u32
     /// Returns the mirrored `ItemDetails` for `slot` of the local client's currently open
     /// container menu screen, or `.None` when no menu is open or `slot` is empty or out of range.
     fn menu_item_details(slot: u32) -> Option<ItemDetails>

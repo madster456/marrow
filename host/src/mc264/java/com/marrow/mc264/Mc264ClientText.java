@@ -28,12 +28,17 @@ import net.minecraft.world.inventory.AbstractContainerMenu;
 import net.minecraft.world.inventory.Slot;
 import net.minecraft.world.item.ItemStack;
 import net.minecraft.world.item.component.ItemLore;
+import net.minecraft.world.scores.DisplaySlot;
+import net.minecraft.world.scores.Objective;
+import net.minecraft.world.scores.PlayerScoreEntry;
+import net.minecraft.world.scores.Scoreboard;
 
 /**
  * Client-only {@link HostQueryCodec.Handler} for {@link HostQueryCodec#OP_CLIENT_TEXT} (op 44),
  * returning styled client text as packed little-endian {@code TextRunSpan} records and signed-in
  * account name/UUID (never tokens or session credentials), and
- * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding.
+ * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding, and
+ * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot.
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -47,6 +52,8 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
     static final int SOURCE_ENTITY = 7;
     static final int SOURCE_ACCOUNT = 8;
     static final int SOURCE_COUNT = 9;
+    /** Vanilla display slots; a constant so request checks do not initialize {@code DisplaySlot}. */
+    static final int SCOREBOARD_SLOT_COUNT = 19;
 
     static final int REQ_BYTES = HostQueryCodec.CLIENT_TEXT_REQ_BYTES;
     static final int MAX_BYTES = HostQueryCodec.CLIENT_TEXT_MAX_BYTES;
@@ -280,6 +287,9 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             out[0] = (byte) (hide(mc, seq) ? 1 : 0);
             return 1L;
         }
+        if (op == HostQueryCodec.OP_SCOREBOARD) {
+            return readScores(in, out);
+        }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null
             || in.length != REQ_BYTES || out.length < 4
@@ -307,6 +317,52 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
             System.arraycopy(encoded.bytes(), 0, out, 4, n);
         }
         return 4L + n;
+    }
+
+    private static long readScores(byte[] in, byte[] out) {
+        if (in == null || out == null || in.length != REQ_BYTES || out.length < 4
+            || (in[0] & 0xFF) >= SCOREBOARD_SLOT_COUNT
+            || in[1] != 0 || in[2] != 0 || in[3] != 0
+            || Mc264ServerMenu.le32(in, 8) != 0 || Mc264ServerMenu.le32(in, 12) != 0) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        byte[] records = mc.level != null && mc.player != null
+            ? encodeScores(mc.level.getScoreboard(), DisplaySlot.BY_ID.apply(in[0]))
+            : EMPTY_BYTES;
+        long wantRaw = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 4));
+        int n = (int) Math.min(Math.min(wantRaw, records.length), Math.min(out.length - 4, MAX_BYTES));
+        PlayerOpsCodec.putLe32(out, 0, records.length);
+        System.arraycopy(records, 0, out, 4, n);
+        return 4L + n;
+    }
+
+    /** Encodes the objective name with its entry count, then every owner with its score. */
+    static byte[] encodeScores(Scoreboard scoreboard, DisplaySlot slot) {
+        Objective objective = scoreboard != null && slot != null ? scoreboard.getDisplayObjective(slot) : null;
+        if (objective == null) {
+            return EMPTY_BYTES;
+        }
+        List<PlayerScoreEntry> entries = new ArrayList<>(scoreboard.listPlayerScores(objective));
+        entries.sort(Mc264Adapter.SIDEBAR_SCORE_ORDER);
+        ByteArrayOutputStream out = new ByteArrayOutputStream();
+        writeScore(out, objective.getName(), entries.size());
+        for (PlayerScoreEntry entry : entries) {
+            writeScore(out, entry.owner(), entry.value());
+        }
+        return out.toByteArray();
+    }
+
+    private static void writeScore(ByteArrayOutputStream out, String name, int score) {
+        byte[] body = name.getBytes(StandardCharsets.UTF_8);
+        byte[] hdr = new byte[8];
+        PlayerOpsCodec.putLe32(hdr, 0, score);
+        PlayerOpsCodec.putLe32(hdr, 4, body.length);
+        out.writeBytes(hdr);
+        out.writeBytes(body);
     }
 
     private List<Component> lines(Minecraft mc, int source, long index) {

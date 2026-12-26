@@ -3814,6 +3814,28 @@ pub shareable service WorldRead {
     /// when `flags` sets bits outside `RAYCAST_VALID_MASK`, or `.None` when `max_dist <= 0.0`,
     /// `dir` is zero, or any input is non-finite.
     fn raycast_shapes(dim: i32, origin: Vec3d, dir: Vec3d, max_dist: f32, flags: u32) -> Option<BlockHit>
+    /// Client-only, read-only: clips a ray from `origin` along `dir` (normalized in `f64`) up to
+    /// `max_dist` blocks (clamped to `CLIENT_CLIP_MAX_DIST`, `64.0`) against the active
+    /// `ClientLevel` using `CollisionContext.of(cameraEntity)` and actual `FluidState.getShape`
+    /// surface geometry, matching vanilla `BlockGetter.clip` (including per-position offset plants,
+    /// context-dependent shapes such as `LightBlock` and `ScaffoldingBlock`, interaction-shape face
+    /// overrides, waterlogged blocks, and shallow flowing fluids).
+    ///
+    /// Select block shapes with `CLIP_BLOCK_COLLIDER` (`0`) or `CLIP_BLOCK_OUTLINE` (`1`) and
+    /// fluids with `CLIP_FLUID_NONE` (`0`), `CLIP_FLUID_SOURCE_ONLY` (`1`), or `CLIP_FLUID_ANY`
+    /// (`2`). Unknown modes return `.None` (and `SVC_ERR_BAD_ARG` on the raw vtable).
+    ///
+    /// Distinguishes three outcomes: `.Some(r)` with `r.hit == true` for a block or fluid hit
+    /// (`r.is_fluid` is `true` only when the fluid shape hit was strictly closer than the block
+    /// shape hit), `.Some(r)` with `r.hit == false` (`client_clip_miss()`) for a clean miss across
+    /// loaded chunks, and `.None` when unavailable (missing `ClientLevel` or camera entity, removed
+    /// or mismatched camera entity, off-thread call, `.Server` hook or dedicated server which also
+    /// return `SVC_ERR_DENIED` on the raw vtable, non-finite inputs, zero `dir`, `max_dist <= 0.0`,
+    /// `origin` outside `[-30_000_000, 30_000_000)` horizontally or `[-20_000_000, 20_000_000]`
+    /// vertically, unloaded/empty start chunk, or crossing into an unloaded/empty chunk before
+    /// hitting anything). Never loads chunks or reads server data. In `SimHost`, configure
+    /// per-mode fixtures with `sim_set_client_clip` and `sim_clear_client_clip`.
+    fn client_clip(origin: Vec3d, dir: Vec3d, max_dist: f32, block_mode: u8, fluid_mode: u8) -> Option<ClientClipResult>
     /// Returns `(sent, confirmed)`: the sequence number of the last block action or item use sent
     /// by this client (`BlockStatePredictionHandler.currentSequence()`), and the highest sequence
     /// number confirmed by the server (`ClientboundBlockChangedAckPacket`).

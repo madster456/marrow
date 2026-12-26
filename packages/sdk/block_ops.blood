@@ -28,6 +28,32 @@ pub const BLOCK_DESTROY_INFO_RESP_WIRE_BYTES: u64 = 10u64
 pub const BLOCK_DESTROY_FLAG_RESTRICTED: u8 = 1u8 << 0u8
 /// `OP_WR_BLOCK_DESTROY_INFO` wire flag bit 1: `BlockState.getDestroyProgress(player, level, pos)` is `<= 0.0` or `NaN`.
 pub const BLOCK_DESTROY_FLAG_NONPOSITIVE: u8 = 1u8 << 1u8
+/// Fixed wire size in bytes of an `OP_WR_CLIENT_CLIP` request (`54` bytes: `origin: 3*f64, dir: 3*f64, max_dist: f32, block_mode: u8, fluid_mode: u8`).
+pub const CLIENT_CLIP_REQ_WIRE_BYTES: u64 = 54u64
+/// Fixed wire size in bytes of a present `OP_WR_CLIENT_CLIP` response (`43` bytes: `present: u8, flags: u8, face: u8, x/y/z: i32, state_id: u32, pos: 3*f64`).
+pub const CLIENT_CLIP_RESP_WIRE_BYTES: u64 = 43u64
+/// `WorldRead.client_clip` block mode selecting `ClipContext.Block.COLLIDER`.
+pub const CLIP_BLOCK_COLLIDER: u8 = 0u8
+/// `WorldRead.client_clip` block mode selecting `ClipContext.Block.OUTLINE`.
+pub const CLIP_BLOCK_OUTLINE: u8 = 1u8
+/// `WorldRead.client_clip` fluid mode selecting `ClipContext.Fluid.NONE`.
+pub const CLIP_FLUID_NONE: u8 = 0u8
+/// `WorldRead.client_clip` fluid mode selecting `ClipContext.Fluid.SOURCE_ONLY`.
+pub const CLIP_FLUID_SOURCE_ONLY: u8 = 1u8
+/// `WorldRead.client_clip` fluid mode selecting `ClipContext.Fluid.ANY`.
+pub const CLIP_FLUID_ANY: u8 = 2u8
+/// `OP_WR_CLIENT_CLIP` response flag bit 0: ray struck a block or fluid shape.
+pub const CLIENT_CLIP_FLAG_HIT: u8 = 1u8 << 0u8
+/// `OP_WR_CLIENT_CLIP` response flag bit 1: fluid `VoxelShape` hit was strictly closer than the block `VoxelShape` hit.
+pub const CLIENT_CLIP_FLAG_FLUID: u8 = 1u8 << 1u8
+/// `OP_WR_CLIENT_CLIP` response flag bit 2: `BlockHitResult.isInside()` is `true`.
+pub const CLIENT_CLIP_FLAG_INSIDE: u8 = 1u8 << 2u8
+/// Maximum ray distance in blocks for `WorldRead.client_clip` (matches vanilla `minecraft:block_interaction_range` max). Larger finite positive values are clamped to this bound.
+pub const CLIENT_CLIP_MAX_DIST: f32 = 64.0f32
+/// Exclusive horizontal world-bound magnitude for `WorldRead.client_clip` origins (`[-30_000_000, 30_000_000)`).
+pub const CLIENT_CLIP_MAX_HORIZ_COORD: f64 = 30_000_000.0f64
+/// Inclusive vertical magnitude bound for `WorldRead.client_clip` origins (`[-20_000_000, 20_000_000]`).
+pub const CLIENT_CLIP_MAX_ABS_Y: f64 = 20_000_000.0f64
 /// Fixed wire size in bytes of an `OP_WW_DROP_BLOCK_LOOT` request (`48` bytes, matches `wire.CMD_DROP_BLOCK_LOOT_BYTES`).
 pub const DROP_BLOCK_LOOT_WIRE_BYTES: u64 = 48u64
 /// Fixed wire size in bytes of an `OP_WW_PLACE_BLOCK_AS` request (`32` bytes).
@@ -381,6 +407,208 @@ pub fn decode_block_destroy_info_resp(src: [u8]) -> Option<BlockDestroyInfo> {
     let nonpositive: bool = (flags & BLOCK_DESTROY_FLAG_NONPOSITIVE) != 0u8 || !bdi_bits_is_positive(raw_bits)
     let destroy_progress: f32 = if nonpositive { 0.0f32 } else { f32.from_bits(raw_bits) }
     .Some(BlockDestroyInfo { state_id, destroy_progress, restricted, nonpositive })
+}
+
+/// Result of a completed `WorldRead.client_clip` ray cast (either a block/fluid hit or a clean miss).
+/// Unavailable snapshots (missing client level or camera entity, unloaded chunk, off-thread, server hook,
+/// dedicated server, or invalid ray inputs) return `.None` instead of a `ClientClipResult`.
+@derive(Copy)
+pub struct ClientClipResult {
+    /// `true` when the ray struck a block or fluid shape; `false` for a clean miss.
+    pub hit: bool
+    /// `true` when the fluid `VoxelShape` hit was strictly closer than the block `VoxelShape` hit (`false` on a miss).
+    pub is_fluid: bool
+    /// `true` when vanilla `BlockHitResult.isInside()` reports the ray started inside the struck shape (`false` on a miss).
+    pub inside: bool
+    /// Canonical `prim.FACE_*` (`0..=5`, matching `Direction.get3DDataValue()`) on a hit, or `prim.FACE_NONE` (`255`) on a miss.
+    pub face: u8
+    /// Struck block integer X coordinate (`0` on a miss).
+    pub x: i32
+    /// Struck block integer Y coordinate (`0` on a miss).
+    pub y: i32
+    /// Struck block integer Z coordinate (`0` on a miss).
+    pub z: i32
+    /// Numeric `Block.getId(BlockState)` at `(x, y, z)` (`0` on a miss; for a waterlogged block with `is_fluid == true`, this is the waterlogged block state).
+    pub state_id: u32
+    /// World-space intersection point (`BlockHitResult.getLocation()`) on a hit, or `(0.0, 0.0, 0.0)` on a miss.
+    pub pos: Vec3d
+}
+
+/// Returns the canonical clean-miss `ClientClipResult` (`hit = false`, `face = prim.FACE_NONE`, zeroed fields).
+@budget(max_heap_allocs: 0)
+pub fn client_clip_miss() -> ClientClipResult {
+    ClientClipResult {
+        hit: false,
+        is_fluid: false,
+        inside: false,
+        face: prim.FACE_NONE,
+        x: 0i32,
+        y: 0i32,
+        z: 0i32,
+        state_id: 0u32,
+        pos: Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 },
+    }
+}
+
+/// Returns `true` when `block_mode` and `fluid_mode` are valid `WorldRead.client_clip` selectors.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_clip_modes(block_mode: u8, fluid_mode: u8) -> bool {
+    block_mode <= CLIP_BLOCK_OUTLINE && fluid_mode <= CLIP_FLUID_ANY
+}
+
+/// Returns `true` when `origin`, `dir`, and `max_dist` are finite, `origin` lies within
+/// `[-30_000_000, 30_000_000)` horizontally and `[-20_000_000, 20_000_000]` vertically,
+/// `dir` is non-zero, and `max_dist > 0.0`.
+@budget(max_heap_allocs: 0)
+pub fn is_valid_client_clip_ray(origin: Vec3d, dir: Vec3d, max_dist: f32) -> bool {
+    if !std.f64.is_finite(origin.x) || !std.f64.is_finite(origin.y) || !std.f64.is_finite(origin.z) {
+        return false
+    }
+    if !std.f64.is_finite(dir.x) || !std.f64.is_finite(dir.y) || !std.f64.is_finite(dir.z) {
+        return false
+    }
+    if !std.f32.is_finite(max_dist) || !(max_dist > 0.0f32) {
+        return false
+    }
+    if origin.x < -CLIENT_CLIP_MAX_HORIZ_COORD || origin.x >= CLIENT_CLIP_MAX_HORIZ_COORD
+        || origin.z < -CLIENT_CLIP_MAX_HORIZ_COORD || origin.z >= CLIENT_CLIP_MAX_HORIZ_COORD
+        || origin.y < -CLIENT_CLIP_MAX_ABS_Y || origin.y > CLIENT_CLIP_MAX_ABS_Y
+    {
+        return false
+    }
+    dir.x != 0.0f64 || dir.y != 0.0f64 || dir.z != 0.0f64
+}
+
+@budget(max_heap_allocs: 0)
+priv fn cc_norm_f64(v: f64) -> f64 {
+    if v == 0.0f64 { 0.0f64 } else { v }
+}
+
+/// Normalizes a `ClientClipResult`, folding misses to `client_clip_miss()`, folding `-0.0` hit
+/// coordinates to `+0.0`, and returning `.None` for hits with non-finite `pos` or invalid `face`.
+@budget(max_heap_allocs: 0)
+pub fn normalize_client_clip_result(res: ClientClipResult) -> Option<ClientClipResult> {
+    if !res.hit {
+        return .Some(client_clip_miss())
+    }
+    if res.face > 5u8 && res.face != prim.FACE_NONE {
+        return .None
+    }
+    if !std.f64.is_finite(res.pos.x) || !std.f64.is_finite(res.pos.y) || !std.f64.is_finite(res.pos.z) {
+        return .None
+    }
+    .Some(ClientClipResult {
+        hit: true,
+        is_fluid: res.is_fluid,
+        inside: res.inside,
+        face: res.face,
+        x: res.x,
+        y: res.y,
+        z: res.z,
+        state_id: res.state_id,
+        pos: Vec3d {
+            x: cc_norm_f64(res.pos.x),
+            y: cc_norm_f64(res.pos.y),
+            z: cc_norm_f64(res.pos.z),
+        },
+    })
+}
+
+/// Encodes a 54-byte little-endian `OP_WR_CLIENT_CLIP` request into `dst`.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_clip_req(
+    mut dst: [u8],
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f32,
+    block_mode: u8,
+    fluid_mode: u8,
+) -> bool {
+    if dst.len() < CLIENT_CLIP_REQ_WIRE_BYTES { return false }
+    wire.put_f64_le(mut dst, 0u64, origin.x)
+    wire.put_f64_le(mut dst, 8u64, origin.y)
+    wire.put_f64_le(mut dst, 16u64, origin.z)
+    wire.put_f64_le(mut dst, 24u64, dir.x)
+    wire.put_f64_le(mut dst, 32u64, dir.y)
+    wire.put_f64_le(mut dst, 40u64, dir.z)
+    wire.put_f32_le(mut dst, 48u64, max_dist)
+    dst[52u64] = block_mode
+    dst[53u64] = fluid_mode
+    true
+}
+
+/// Decodes a 54-byte little-endian `OP_WR_CLIENT_CLIP` request `(origin, dir, max_dist, block_mode, fluid_mode)`.
+/// Callers validate `block_mode` and `fluid_mode` separately with `is_valid_client_clip_modes`.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_clip_req(src: [u8]) -> Option<(Vec3d, Vec3d, f32, u8, u8)> {
+    if src.len() != CLIENT_CLIP_REQ_WIRE_BYTES { return .None }
+    let origin: Vec3d = Vec3d {
+        x: wire.get_f64_le(src, 0u64),
+        y: wire.get_f64_le(src, 8u64),
+        z: wire.get_f64_le(src, 16u64),
+    }
+    let dir: Vec3d = Vec3d {
+        x: wire.get_f64_le(src, 24u64),
+        y: wire.get_f64_le(src, 32u64),
+        z: wire.get_f64_le(src, 40u64),
+    }
+    .Some((origin, dir, wire.get_f32_le(src, 48u64), src[52u64], src[53u64]))
+}
+
+/// Encodes a present 43-byte little-endian `OP_WR_CLIENT_CLIP` response into `dst`.
+/// Reserved flag bits `3..7` are written as `0`. Returns `false` if `dst` is too short or
+/// if a hit has an invalid `face` or non-finite `pos`.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_clip_resp(mut dst: [u8], res: ClientClipResult) -> bool {
+    if dst.len() < CLIENT_CLIP_RESP_WIRE_BYTES { return false }
+    let .Some(norm) = normalize_client_clip_result(res) else { return false }
+    let flags: u8 = if norm.hit {
+        CLIENT_CLIP_FLAG_HIT
+            | (if norm.is_fluid { CLIENT_CLIP_FLAG_FLUID } else { 0u8 })
+            | (if norm.inside { CLIENT_CLIP_FLAG_INSIDE } else { 0u8 })
+    } else {
+        0u8
+    }
+    dst[0u64] = 1u8
+    dst[1u64] = flags
+    dst[2u64] = norm.face
+    wire.put_i32_le(mut dst, 3u64, norm.x)
+    wire.put_i32_le(mut dst, 7u64, norm.y)
+    wire.put_i32_le(mut dst, 11u64, norm.z)
+    wire.put_u32_le(mut dst, 15u64, norm.state_id)
+    wire.put_f64_le(mut dst, 19u64, norm.pos.x)
+    wire.put_f64_le(mut dst, 27u64, norm.pos.y)
+    wire.put_f64_le(mut dst, 35u64, norm.pos.z)
+    true
+}
+
+/// Decodes a present 43-byte little-endian `OP_WR_CLIENT_CLIP` response.
+/// Returns `.None` for absent (`[0]`), wrong-length, invalid-tag, invalid-face, or non-finite-pos
+/// buffers. Unknown future flag bits (`3..7`) are ignored for forward compatibility.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_clip_resp(src: [u8]) -> Option<ClientClipResult> {
+    if src.len() != CLIENT_CLIP_RESP_WIRE_BYTES || src[0u64] != 1u8 { return .None }
+    let flags: u8 = src[1u64]
+    if (flags & CLIENT_CLIP_FLAG_HIT) == 0u8 {
+        return .Some(client_clip_miss())
+    }
+    let face: u8 = src[2u64]
+    let pos: Vec3d = Vec3d {
+        x: wire.get_f64_le(src, 19u64),
+        y: wire.get_f64_le(src, 27u64),
+        z: wire.get_f64_le(src, 35u64),
+    }
+    normalize_client_clip_result(ClientClipResult {
+        hit: true,
+        is_fluid: (flags & CLIENT_CLIP_FLAG_FLUID) != 0u8,
+        inside: (flags & CLIENT_CLIP_FLAG_INSIDE) != 0u8,
+        face,
+        x: wire.get_i32_le(src, 3u64),
+        y: wire.get_i32_le(src, 7u64),
+        z: wire.get_i32_le(src, 11u64),
+        state_id: wire.get_u32_le(src, 15u64),
+        pos,
+    })
 }
 
 /// Extended static metadata for one block state (`WorldRead.block_meta`).
@@ -786,6 +1014,17 @@ pub struct SimBlockDestroyInfoEntry {
     pub info: BlockDestroyInfo
 }
 
+/// One simulated `WorldRead.client_clip` fixture in `SimBlockOpsState`, keyed by `(block_mode, fluid_mode)`.
+@derive(Copy)
+pub struct SimClientClipEntry {
+    /// Block shape selector (`CLIP_BLOCK_COLLIDER` or `CLIP_BLOCK_OUTLINE`).
+    pub block_mode: u8
+    /// Fluid selector (`CLIP_FLUID_NONE`, `CLIP_FLUID_SOURCE_ONLY`, or `CLIP_FLUID_ANY`).
+    pub fluid_mode: u8
+    /// Result returned for valid matching calls (`.None` simulates unavailable; `.Some(client_clip_miss())` simulates a clean miss).
+    pub result: Option<ClientClipResult>
+}
+
 /// One simulated `player_may_interact` denial/override in `SimBlockOpsState`.
 @derive(Copy, Eq)
 pub struct SimMayInteractEntry {
@@ -838,6 +1077,8 @@ pub struct SimBlockOpsState {
     pub tool_checks: Vec<SimToolCheckEntry>
     /// Explicit `block_destroy_info` entries.
     pub destroy_info: Vec<SimBlockDestroyInfoEntry>
+    /// Explicit `client_clip` fixtures keyed by `(block_mode, fluid_mode)`.
+    pub client_clip: Vec<SimClientClipEntry>
     /// Active client mining progress `(x, y, z, progress)`.
     pub break_progress: Option<(i32, i32, i32, f32)>
     /// Explicit `block_placement_state` overrides.
@@ -876,6 +1117,7 @@ pub fn SimBlockOpsState.new() -> SimBlockOpsState {
         item_to_block: Map.new<u64, u32>(),
         tool_checks: Vec.new<SimToolCheckEntry>(),
         destroy_info: Vec.new<SimBlockDestroyInfoEntry>(),
+        client_clip: Vec.new<SimClientClipEntry>(),
         break_progress: .None,
         placements: Vec.new<SimPlacementEntry>(),
         default_may_interact: true,
@@ -1115,6 +1357,70 @@ pub fn sim_clear_block_destroy_info(
             j += 1u64
         }
         st.block_ops.destroy_info = move kept
+    })
+}
+
+/// Sets or replaces a simulated `WorldRead.client_clip` fixture for `(block_mode, fluid_mode)`.
+/// Pass `.Some(hit)` for a hit, `.Some(client_clip_miss())` for a clean miss, or `.None` for an
+/// unavailable snapshot. Invalid mode values are ignored; hits with invalid `face` or non-finite
+/// `pos` normalize to `.None`.
+pub fn sim_set_client_clip(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    block_mode: u8,
+    fluid_mode: u8,
+    result: Option<ClientClipResult>,
+) {
+    if !is_valid_client_clip_modes(block_mode, fluid_mode) {
+        return
+    }
+    let norm: Option<ClientClipResult> = match result {
+        .None => .None,
+        .Some(r) => normalize_client_clip_result(r),
+    }
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let i: u64 = 0u64
+        while i < st.block_ops.client_clip.len() {
+            let e: SimClientClipEntry = st.block_ops.client_clip[i]
+            if e.block_mode == block_mode && e.fluid_mode == fluid_mode {
+                st.block_ops.client_clip[i] = SimClientClipEntry { block_mode, fluid_mode, result: norm }
+                return
+            }
+            i += 1u64
+        }
+        st.block_ops.client_clip.push(SimClientClipEntry { block_mode, fluid_mode, result: norm })
+    })
+}
+
+/// Clears any simulated `WorldRead.client_clip` fixture for `(block_mode, fluid_mode)`.
+pub fn sim_clear_client_clip(
+    s: std.sync.Shared<std.sync.Mutex<SimState>>,
+    block_mode: u8,
+    fluid_mode: u8,
+) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| {
+        let found: bool = false
+        let i: u64 = 0u64
+        while i < st.block_ops.client_clip.len() {
+            let e: SimClientClipEntry = st.block_ops.client_clip[i]
+            if e.block_mode == block_mode && e.fluid_mode == fluid_mode {
+                found = true
+                break
+            }
+            i += 1u64
+        }
+        if !found {
+            return
+        }
+        let kept: Vec<SimClientClipEntry> = Vec.with_capacity<SimClientClipEntry>(st.block_ops.client_clip.len() - 1u64)
+        let j: u64 = 0u64
+        while j < st.block_ops.client_clip.len() {
+            let e: SimClientClipEntry = st.block_ops.client_clip[j]
+            if !(e.block_mode == block_mode && e.fluid_mode == fluid_mode) {
+                kept.push(e)
+            }
+            j += 1u64
+        }
+        st.block_ops.client_clip = move kept
     })
 }
 
@@ -1374,6 +1680,38 @@ pub fn sim_block_destroy_info_locked(
         let e: SimBlockDestroyInfoEntry = st.block_ops.destroy_info[i]
         if e.player_id == player_id && e.dim == dim && e.x == x && e.y == y && e.z == z {
             return .Some(normalize_block_destroy_info(e.info))
+        }
+        i += 1u64
+    }
+    .None
+}
+
+/// Evaluates `WorldRead.client_clip` against a locked `SimState`.
+/// Validates modes and ray inputs first, then returns the matching `sim_set_client_clip` fixture
+/// (or `.None` when no fixture is configured for `(block_mode, fluid_mode)`).
+@budget(max_heap_allocs: 0)
+pub fn sim_client_clip_locked(
+    st: SimState,
+    origin: Vec3d,
+    dir: Vec3d,
+    max_dist: f32,
+    block_mode: u8,
+    fluid_mode: u8,
+) -> Option<ClientClipResult> {
+    if !is_valid_client_clip_modes(block_mode, fluid_mode) {
+        return .None
+    }
+    if !is_valid_client_clip_ray(origin, dir, max_dist) {
+        return .None
+    }
+    let i: u64 = 0u64
+    while i < st.block_ops.client_clip.len() {
+        let e: SimClientClipEntry = st.block_ops.client_clip[i]
+        if e.block_mode == block_mode && e.fluid_mode == fluid_mode {
+            return match e.result {
+                .None => .None,
+                .Some(r) => normalize_client_clip_result(r),
+            }
         }
         i += 1u64
     }

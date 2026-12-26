@@ -8020,6 +8020,7 @@ priv fn svc_dispatch_world_read(
         svc_wr_xp_orb(bh, mod_slot, op, in_bytes, out_ptr, out_cap)
     } else if (op >= marrow.OP_WR_BLOCK_PLANT_INFO && op <= marrow.OP_WR_BLOCK_PLACEMENT_STATE)
         || op == marrow.OP_WR_BLOCK_DESTROY_INFO
+        || op == marrow.OP_WR_CLIENT_CLIP
     {
         svc_wr_block_ops(bh, op, in_bytes, out_ptr, out_cap)
     } else if (op >= marrow.OP_WR_LIVING_DEATH_EVENT && op <= marrow.OP_WR_BLOCK_SOUNDS)

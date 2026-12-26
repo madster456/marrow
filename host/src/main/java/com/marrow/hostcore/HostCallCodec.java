@@ -22,7 +22,7 @@ public final class HostCallCodec {
     // Enforced across Java and Blood by SyncOpRegistryTest; keep ranges strictly disjoint:
     //   1..49    PlayerOpsCodec     (1..2 player ops, 3..6 XP orb/entity data, 7..12 entity inspect, 13..19 bee/nav/anger, 20..30 world/SNBT/item/shape/menu/container/team ops, 31 open menu, 32 spawn entity NBT, 33 player set game mode, 34 entity eye height, 35 player use block, 36 player respawn, 37 villager info, 38 villager restock, 39 entity effects ex, 40 entity drop timer, 41 entity block state, 42 zombie villager converting, 43 zombie villager conversion ticks, 44 entity pose info, 45 copper golem weather state, 46 copper golem is waxed; 47..49 reserved)
     //   50..99   PublishedSlotTable (50..54 published container slots; 55..99 reserved)
-    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks; 182..199 reserved)
+    //   100..199 HostCallCodec      (101..103 block ops, 104..113 port/BE ops, 114..119 craft/block extras, 120..122 RWE1 redstone wire, 123..129 BE NBT/builder ops/enchant filter, 130..133 collision policy/blast res/slot clear, 134..142 server automation/fluids, 143..144 comparator/block flag override, 145..150 crop/item-query/stonecutting ops, 151 dynamic block shape, 152..154 custom features, 155..163 telemetry/inspect/fluid info, 164 entity carrier, 165..168 animal breeding/explosion detonate, 169 chunk block entities, 170 entity bind home, 171 block type collision policy, 172 entity set age, 173 chunk ticket, 174 entity play ambient sound, 175 container name, 176 entity panic, 177 block lid set, 178 campfire info, 179 block destroy info, 180 sign is waxed, 181 trial spawner cooldown ticks, 182 client clip; 183..199 reserved)
     //   200..299 DebugScreenCodec   (200..210 client-only F3 debug screen & options, 211..212 clipboard, 213..214 chat input; 215..299 reserved)
     //   300..399 WearablesCodec     (300..304 client wearables/mount, 305..314 attrs/traits/equip/trigger/dispense/trait-scalar, 315 client held-item tint, 316 attr base value; 317..399 reserved)
     //   400..499 ClientVfxCodec     (400..409 client particles/filter/tint/events/weather/wind, 410..413 heightmap/climate/visual/item-attr, 414..418 client world-block/block-scene, 419 client particle wind field, 420 client weather lean, 421 block tint batch, 422 world entity draw, 423 entity glow overrides, 424 client entity events, 425 client sound events, 426 entity age ticks, 427 entity hidden overrides, 428 sky override; 429..499 reserved)
@@ -230,6 +230,136 @@ public final class HostCallCodec {
     public static final int TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES = 16;
     /** Exact present response byte length for {@link #HC_TRIAL_SPAWNER_COOLDOWN_TICKS} ({@code 1: u8, ticks: i32} LE). */
     public static final int TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES = 5;
+    /**
+     * Client-only, read-only: clip a ray against the active {@code ClientLevel} using the current
+     * camera entity's {@code CollisionContext} and actual {@code FluidState.getShape} geometry,
+     * bounded to {@link #CLIENT_CLIP_MAX_DIST} and loaded chunks only ({@code 54 B -> 1 B | 43 B}).
+     */
+    public static final int HC_CLIENT_CLIP = 182;
+    /**
+     * Exact request byte length for {@link #HC_CLIENT_CLIP}
+     * ({@code origin: 3*f64, dir: 3*f64, max_dist: f32, block_mode: u8, fluid_mode: u8} LE).
+     */
+    public static final int CLIENT_CLIP_REQ_WIRE_BYTES = 54;
+    /**
+     * Exact present response byte length for {@link #HC_CLIENT_CLIP}
+     * ({@code present: u8 = 1, flags: u8, face: u8, x/y/z: i32, state_id: u32, pos: 3*f64} LE).
+     */
+    public static final int CLIENT_CLIP_RESP_WIRE_BYTES = 43;
+    /** {@link #HC_CLIENT_CLIP} block mode selecting {@code ClipContext.Block.COLLIDER}. */
+    public static final int CLIP_BLOCK_COLLIDER = 0;
+    /** {@link #HC_CLIENT_CLIP} block mode selecting {@code ClipContext.Block.OUTLINE}. */
+    public static final int CLIP_BLOCK_OUTLINE = 1;
+    /** {@link #HC_CLIENT_CLIP} fluid mode selecting {@code ClipContext.Fluid.NONE}. */
+    public static final int CLIP_FLUID_NONE = 0;
+    /** {@link #HC_CLIENT_CLIP} fluid mode selecting {@code ClipContext.Fluid.SOURCE_ONLY}. */
+    public static final int CLIP_FLUID_SOURCE_ONLY = 1;
+    /** {@link #HC_CLIENT_CLIP} fluid mode selecting {@code ClipContext.Fluid.ANY}. */
+    public static final int CLIP_FLUID_ANY = 2;
+    /** {@link #HC_CLIENT_CLIP} response flag bit 0: ray struck a block or fluid shape. */
+    public static final int CLIENT_CLIP_FLAG_HIT = 1 << 0;
+    /** {@link #HC_CLIENT_CLIP} response flag bit 1: fluid shape hit was strictly closer than block shape hit. */
+    public static final int CLIENT_CLIP_FLAG_FLUID = 1 << 1;
+    /** {@link #HC_CLIENT_CLIP} response flag bit 2: {@code BlockHitResult.isInside()} is {@code true}. */
+    public static final int CLIENT_CLIP_FLAG_INSIDE = 1 << 2;
+    /** Canonical {@code prim.FACE_NONE} sentinel encoded on {@link #HC_CLIENT_CLIP} misses. */
+    public static final int CLIENT_CLIP_FACE_NONE = 255;
+    /**
+     * Maximum ray distance in blocks for {@link #HC_CLIENT_CLIP}, matching vanilla's
+     * {@code minecraft:block_interaction_range} attribute maximum. Larger finite positive
+     * distances are clamped to this bound.
+     */
+    public static final float CLIENT_CLIP_MAX_DIST = 64.0f;
+    /** Exclusive horizontal world-bound magnitude for {@link #HC_CLIENT_CLIP} origins ({@code [-30_000_000, 30_000_000)}). */
+    public static final double CLIENT_CLIP_MAX_HORIZ_COORD = 30_000_000.0d;
+    /** Inclusive vertical magnitude bound for {@link #HC_CLIENT_CLIP} origins ({@code [-20_000_000, 20_000_000]}). */
+    public static final double CLIENT_CLIP_MAX_ABS_Y = 20_000_000.0d;
+
+    /** Returns {@code true} when {@code blockMode} and {@code fluidMode} are valid {@link #HC_CLIENT_CLIP} modes. */
+    public static boolean isValidClientClipModes(int blockMode, int fluidMode) {
+        return (blockMode == CLIP_BLOCK_COLLIDER || blockMode == CLIP_BLOCK_OUTLINE)
+            && (fluidMode == CLIP_FLUID_NONE || fluidMode == CLIP_FLUID_SOURCE_ONLY || fluidMode == CLIP_FLUID_ANY);
+    }
+
+    /**
+     * Returns {@code true} when {@code (origin, dir, maxDist)} are finite, {@code origin} lies
+     * within {@link #CLIENT_CLIP_MAX_HORIZ_COORD} horizontally and {@link #CLIENT_CLIP_MAX_ABS_Y}
+     * vertically, {@code dir} is non-zero, and {@code maxDist > 0.0f}.
+     */
+    public static boolean isValidClientClipRay(
+        double ox, double oy, double oz,
+        double dx, double dy, double dz,
+        float maxDist
+    ) {
+        if (!Double.isFinite(ox) || !Double.isFinite(oy) || !Double.isFinite(oz)
+            || !Double.isFinite(dx) || !Double.isFinite(dy) || !Double.isFinite(dz)
+            || !Float.isFinite(maxDist) || !(maxDist > 0.0f)) {
+            return false;
+        }
+        if (ox < -CLIENT_CLIP_MAX_HORIZ_COORD || ox >= CLIENT_CLIP_MAX_HORIZ_COORD
+            || oz < -CLIENT_CLIP_MAX_HORIZ_COORD || oz >= CLIENT_CLIP_MAX_HORIZ_COORD
+            || oy < -CLIENT_CLIP_MAX_ABS_Y || oy > CLIENT_CLIP_MAX_ABS_Y) {
+            return false;
+        }
+        return dx != 0.0d || dy != 0.0d || dz != 0.0d;
+    }
+
+    /**
+     * Encodes a present 43-byte clean-miss {@link #HC_CLIENT_CLIP} response into
+     * {@code dst[off..off+cap)} ({@code present = 1, flags = 0, face = 255}, remaining bytes zero).
+     */
+    public static int encodeClientClipMiss(byte[] dst, int off, int cap) {
+        if (dst == null || off < 0 || cap < 0 || off > dst.length - cap) {
+            return HC_ERR_BAD_ARG;
+        }
+        if (cap < CLIENT_CLIP_RESP_WIRE_BYTES) {
+            return HC_ERR_TOO_SMALL;
+        }
+        java.util.Arrays.fill(dst, off, off + CLIENT_CLIP_RESP_WIRE_BYTES, (byte) 0);
+        dst[off] = 1;
+        dst[off + 2] = (byte) CLIENT_CLIP_FACE_NONE;
+        return CLIENT_CLIP_RESP_WIRE_BYTES;
+    }
+
+    /**
+     * Encodes a present 43-byte hit {@link #HC_CLIENT_CLIP} response into
+     * {@code dst[off..off+cap)}. Rejects non-finite hit coordinates or invalid {@code face} values
+     * (outside {@code 0..=5} and {@link #CLIENT_CLIP_FACE_NONE}), folds {@code -0.0d} to
+     * {@code +0.0d}, and writes reserved flag bits {@code 3..7} as {@code 0}.
+     */
+    public static int encodeClientClipHit(
+        byte[] dst, int off, int cap,
+        boolean isFluid, boolean inside, int face,
+        int x, int y, int z, int stateId,
+        double hx, double hy, double hz
+    ) {
+        if (dst == null || off < 0 || cap < 0 || off > dst.length - cap) {
+            return HC_ERR_BAD_ARG;
+        }
+        if (cap < CLIENT_CLIP_RESP_WIRE_BYTES) {
+            return HC_ERR_TOO_SMALL;
+        }
+        if ((face < 0 || face > 5) && face != CLIENT_CLIP_FACE_NONE) {
+            return HC_ERR_BAD_ARG;
+        }
+        if (!Double.isFinite(hx) || !Double.isFinite(hy) || !Double.isFinite(hz)) {
+            return HC_ERR_BAD_ARG;
+        }
+        int flags = CLIENT_CLIP_FLAG_HIT
+            | (isFluid ? CLIENT_CLIP_FLAG_FLUID : 0)
+            | (inside ? CLIENT_CLIP_FLAG_INSIDE : 0);
+        dst[off] = 1;
+        dst[off + 1] = (byte) flags;
+        dst[off + 2] = (byte) face;
+        putLe32(dst, off + 3, x);
+        putLe32(dst, off + 7, y);
+        putLe32(dst, off + 11, z);
+        putLe32(dst, off + 15, stateId);
+        putLe64(dst, off + 19, Double.doubleToRawLongBits(hx == 0.0d ? 0.0d : hx));
+        putLe64(dst, off + 27, Double.doubleToRawLongBits(hy == 0.0d ? 0.0d : hy));
+        putLe64(dst, off + 35, Double.doubleToRawLongBits(hz == 0.0d ? 0.0d : hz));
+        return CLIENT_CLIP_RESP_WIRE_BYTES;
+    }
 
     /**
      * Encodes a present 10-byte {@link #HC_BLOCK_DESTROY_INFO} response into

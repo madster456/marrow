@@ -2017,6 +2017,71 @@ priv fn mrt_tlt_sync_spy(op: i32, in_addr: u64, in_len: i32, out_addr: u64, out_
             sys.SysC.msys_mem_write(out_addr, r)
             return 6i32
         }
+        if op_u == HC_CLIENT_CLIP && out_cap >= 43i32 {
+            let ox: f64 = 0.0f64
+            let md: f32 = 0.0f32
+            let bm: u8 = 0u8
+            let fm: u8 = 0u8
+            if in_addr != 0u64 && in_len == 54i32 {
+                let ib: [u8; 54] = [0u8; 54]
+                sys.SysC.msys_mem_copy(in_addr, mut ib)
+                ox = wire.get_f64_le(ib, 0u64)
+                md = wire.get_f32_le(ib, 48u64)
+                bm = ib[52u64]
+                fm = ib[53u64]
+            }
+            if ox == 900.0f64 {
+                let a: [u8; 1] = [0u8]
+                sys.SysC.msys_mem_write(out_addr, a)
+                return 1i32
+            }
+            if ox == 901.0f64 { return -2i32 }
+            if ox == 902.0f64 {
+                let s: [u8; 42] = [1u8; 42]
+                sys.SysC.msys_mem_write(out_addr, s)
+                return 42i32
+            }
+            if ox == 903.0f64 {
+                let r: [u8; 43] = [0u8; 43]
+                let _ = marrow.encode_client_clip_resp(mut r, marrow.client_clip_miss())
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 43i32
+            }
+            if ox == 904.0f64 {
+                let r: [u8; 43] = [0u8; 43]
+                let _ = marrow.encode_client_clip_resp(mut r, marrow.ClientClipResult {
+                    hit: true, is_fluid: true, inside: true, face: prim.FACE_UP,
+                    x: 2i32, y: 64i32, z: 3i32, state_id: 77u32,
+                    pos: marrow.Vec3d { x: 2.5f64, y: 64.25f64, z: 3.5f64 },
+                })
+                r[1u64] = r[1u64] | 0xF8u8
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 43i32
+            }
+            if ox == 905.0f64 {
+                // Invalid face (6) must be rejected by decoder.
+                let r: [u8; 43] = [0u8; 43]
+                r[0u64] = 1u8
+                r[1u64] = marrow.CLIENT_CLIP_FLAG_HIT
+                r[2u64] = 6u8
+                sys.SysC.msys_mem_write(out_addr, r)
+                return 43i32
+            }
+            let r: [u8; 43] = [0u8; 43]
+            let _ = marrow.encode_client_clip_resp(mut r, marrow.ClientClipResult {
+                hit: true,
+                is_fluid: fm != marrow.CLIP_FLUID_NONE,
+                inside: false,
+                face: prim.FACE_WEST,
+                x: 4i32,
+                y: 64i32,
+                z: 5i32,
+                state_id: 100u32 + bm.to_u32() * 10u32 + fm.to_u32(),
+                pos: marrow.Vec3d { x: md.to_f64(), y: 64.5f64, z: 5.5f64 },
+            })
+            sys.SysC.msys_mem_write(out_addr, r)
+            return 43i32
+        }
         if op_u == HC_BLOCK_DESTROY_INFO && out_cap >= 10i32 {
             let mc_id: u32 = 0u32
             let rx: i32 = 0i32
@@ -2325,7 +2390,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
         let spy_fn: u64 = std.ffi.CFn.raw(TltSyncSpySym.entry())
         assert spy_fn != 0u64
 
-        let read_ops: [u32; 101] = [
+        let read_ops: [u32; 102] = [
             SYNC_OP_ENDER_CHEST_SLOTS,
             SYNC_OP_XP_ORB_GET,
             SYNC_OP_ENTITY_DATA_GET,
@@ -2421,6 +2486,7 @@ test "timeline_sim_sink_blocks_all_mutating_sync_ops_and_keeps_reads" {
             HC_BLOCK_DESTROY_INFO,
             HC_SIGN_IS_WAXED,
             HC_TRIAL_SPAWNER_COOLDOWN_TICKS,
+            HC_CLIENT_CLIP,
             SYNC_OP_CLIPBOARD_GET,
             SYNC_OP_CHAT_INPUT_GET,
             SYNC_OP_SAMPLE_GEN_COLUMNS,

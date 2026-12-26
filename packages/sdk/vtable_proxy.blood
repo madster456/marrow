@@ -7273,6 +7273,14 @@ pub layer SimHost(s: std.sync.Shared<std.sync.Mutex<SimState>>):
             sim_block_destroy_info_locked(st, player_id, dim, x, y, z)
         })
     }
+    fn client_clip(origin: Vec3d, dir: Vec3d, max_dist: f32, block_mode: u8, fluid_mode: u8) -> Option<ClientClipResult> {
+        if !is_valid_client_clip_modes(block_mode, fluid_mode) || !is_valid_client_clip_ray(origin, dir, max_dist) {
+            return .None
+        }
+        std.sync.Shared.with_mutex<SimState, Option<ClientClipResult>>(s, |mut st: SimState| -> Option<ClientClipResult> {
+            sim_client_clip_locked(st, origin, dir, max_dist, block_mode, fluid_mode)
+        })
+    }
     fn break_progress() -> Option<(i32, i32, i32, f32)> {
         std.sync.Shared.with_mutex<SimState, Option<(i32, i32, i32, f32)>>(s, |mut st: SimState| -> Option<(i32, i32, i32, f32)> {
             st.block_ops.break_progress

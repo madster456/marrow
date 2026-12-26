@@ -6413,6 +6413,12 @@ pub layer RuntimeWorldRead(h: u64): marrow.WorldRead needs { sys.SysC } {
         let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
         rtw_block_destroy_info(mut b_sl[0u64], player_id, dim, x, y, z)
     }
+    fn client_clip(origin: marrow.Vec3d, dir: marrow.Vec3d, max_dist: f32, block_mode: u8, fluid_mode: u8) -> Option<marrow.ClientClipResult> {
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
+        defer rt_box_put<HostBridge>(h, move b_bx)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        rtw_client_clip(b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
+    }
     fn break_progress() -> Option<(i32, i32, i32, f32)> {
         let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(h)
         defer rt_box_put<HostBridge>(h, move b_bx)

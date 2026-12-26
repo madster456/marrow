@@ -17129,7 +17129,10 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-775.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x5D601DD6A93885C5L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1184: prior 775-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 158, "i1184: at least 158 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-776.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x41DEF395EA9B8187L, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1201: prior 776-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 159, "i1201: at least 159 compatible ABI v4 hashes");
         checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, HostQueryCodec.OP_HIDE_CLIENT_MESSAGE, "i1180: HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45");
         checkEq(46, HostQueryCodec.OP_SCOREBOARD, "i1181: HostQueryCodec.OP_SCOREBOARD == 46");
@@ -17228,6 +17231,52 @@ public final class HostCoreRuntimeTest {
         check(HostCallCodec.isHostCallOp(HostCallCodec.HC_TRIAL_SPAWNER_COOLDOWN_TICKS), "i1170: HC_TRIAL_SPAWNER_COOLDOWN_TICKS in range");
         checkEq(16, HostCallCodec.TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES, "i1170: TRIAL_SPAWNER_COOLDOWN_TICKS_REQ_WIRE_BYTES == 16");
         checkEq(5, HostCallCodec.TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES, "i1170: TRIAL_SPAWNER_COOLDOWN_TICKS_RESP_WIRE_BYTES == 5");
+        checkEq(182, HostCallCodec.HC_CLIENT_CLIP, "i1201: HC_CLIENT_CLIP == 182");
+        check(HostCallCodec.isHostCallOp(HostCallCodec.HC_CLIENT_CLIP), "i1201: HC_CLIENT_CLIP in range");
+        checkEq(54, HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES, "i1201: req == 54");
+        checkEq(43, HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES, "i1201: resp == 43");
+        checkEq(0, HostCallCodec.CLIP_BLOCK_COLLIDER, "i1201: CLIP_BLOCK_COLLIDER == 0");
+        checkEq(1, HostCallCodec.CLIP_BLOCK_OUTLINE, "i1201: CLIP_BLOCK_OUTLINE == 1");
+        checkEq(0, HostCallCodec.CLIP_FLUID_NONE, "i1201: CLIP_FLUID_NONE == 0");
+        checkEq(1, HostCallCodec.CLIP_FLUID_SOURCE_ONLY, "i1201: CLIP_FLUID_SOURCE_ONLY == 1");
+        checkEq(2, HostCallCodec.CLIP_FLUID_ANY, "i1201: CLIP_FLUID_ANY == 2");
+        checkEq(1, HostCallCodec.CLIENT_CLIP_FLAG_HIT, "i1201: flag hit == 1");
+        checkEq(2, HostCallCodec.CLIENT_CLIP_FLAG_FLUID, "i1201: flag fluid == 2");
+        checkEq(4, HostCallCodec.CLIENT_CLIP_FLAG_INSIDE, "i1201: flag inside == 4");
+        checkEq(255, HostCallCodec.CLIENT_CLIP_FACE_NONE, "i1201: face none == 255");
+        check(HostCallCodec.CLIENT_CLIP_MAX_DIST == 64.0f, "i1201: max dist == 64.0f");
+        check(HostCallCodec.isValidClientClipModes(0, 0) && HostCallCodec.isValidClientClipModes(1, 2), "i1201: valid modes");
+        check(!HostCallCodec.isValidClientClipModes(2, 0) && !HostCallCodec.isValidClientClipModes(0, 3) && !HostCallCodec.isValidClientClipModes(-1, 0), "i1201: invalid modes");
+        check(HostCallCodec.isValidClientClipRay(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f), "i1201: valid ray");
+        check(!HostCallCodec.isValidClientClipRay(30_000_000.0, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f), "i1201: oob x");
+        check(!HostCallCodec.isValidClientClipRay(0.5, 20_000_000.5, 0.5, 1.0, 0.0, 0.0, 5.0f), "i1201: oob y");
+        check(!HostCallCodec.isValidClientClipRay(0.5, 64.5, 0.5, 0.0, -0.0, 0.0, 5.0f), "i1201: zero dir");
+        check(!HostCallCodec.isValidClientClipRay(0.5, 64.5, 0.5, Double.NaN, 0.0, 1.0, 5.0f), "i1201: nan dir");
+        check(!HostCallCodec.isValidClientClipRay(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 0.0f), "i1201: zero dist");
+        check(!HostCallCodec.isValidClientClipRay(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, Float.POSITIVE_INFINITY), "i1201: inf dist");
+        {
+            byte[] ccb = new byte[43];
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientClipMiss(null, 0, 43), "i1201: miss null");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeClientClipMiss(ccb, 0, 42), "i1201: miss short");
+            checkEq(43, HostCallCodec.encodeClientClipMiss(ccb, 0, 43), "i1201: miss len");
+            checkEq(1, ccb[0] & 0xFF, "i1201: miss present");
+            checkEq(0, ccb[1] & 0xFF, "i1201: miss flags");
+            checkEq(255, ccb[2] & 0xFF, "i1201: miss face");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientClipHit(ccb, 0, 43, false, false, 6, 0, 0, 0, 1, 0.0, 0.0, 0.0), "i1201: bad face");
+            checkEq(HostCallCodec.HC_ERR_BAD_ARG, HostCallCodec.encodeClientClipHit(ccb, 0, 43, false, false, 1, 0, 0, 0, 1, Double.NaN, 0.0, 0.0), "i1201: nan pos");
+            checkEq(HostCallCodec.HC_ERR_TOO_SMALL, HostCallCodec.encodeClientClipHit(ccb, 0, 42, true, true, 1, -2, 64, 3, 99, -0.0, 64.5, 3.25), "i1201: hit short");
+            checkEq(43, HostCallCodec.encodeClientClipHit(ccb, 0, 43, true, true, 1, -2, 64, 3, 99, -0.0, 64.5, 3.25), "i1201: hit len");
+            checkEq(1, ccb[0] & 0xFF, "i1201: hit present");
+            checkEq(7, ccb[1] & 0xFF, "i1201: hit flags");
+            checkEq(1, ccb[2] & 0xFF, "i1201: hit face");
+            checkEq(-2, HostCallCodec.getLe32(ccb, 3), "i1201: hit x");
+            checkEq(64, HostCallCodec.getLe32(ccb, 7), "i1201: hit y");
+            checkEq(3, HostCallCodec.getLe32(ccb, 11), "i1201: hit z");
+            checkEq(99, HostCallCodec.getLe32(ccb, 15), "i1201: hit state");
+            checkEq(0L, HostCallCodec.getLe64(ccb, 19), "i1201: hit -0.0 folded to +0.0");
+            check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 27)) == 64.5, "i1201: hit py");
+            check(Double.longBitsToDouble(HostCallCodec.getLe64(ccb, 35)) == 3.25, "i1201: hit pz");
+        }
         checkEq(611, ClientMediaCodec.SYNC_OP_LOCAL_PLAYER_DROP_HELD, "i1061: SYNC_OP_LOCAL_PLAYER_DROP_HELD == 611");
         checkEq(1, ClientMediaCodec.DROP_HELD_REQ_BYTES, "i1061: DROP_HELD_REQ_BYTES == 1");
         check(ClientMediaCodec.isClientSyncOp(611) && !ClientMediaCodec.isCommonSyncOp(611), "i1061: client-only 611");

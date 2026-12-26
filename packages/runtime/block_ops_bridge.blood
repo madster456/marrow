@@ -40,6 +40,8 @@ pub const HC_PLACE_BLOCK_AS: u32 = 102u32
 pub const HC_BLOCK_TOOL_CHECK: u32 = 103u32
 /// Synchronous host-call opcode: evaluate vanilla `Player.blockActionRestricted` and `BlockState.getDestroyProgress` (read-only, Common).
 pub const HC_BLOCK_DESTROY_INFO: u32 = 179u32
+/// Synchronous host-call opcode: clip a ray against the active `ClientLevel` with camera collision context and actual fluid surface geometry (read-only, Client).
+pub const HC_CLIENT_CLIP: u32 = 182u32
 
 // ---------------------------------------------------------------------------
 // Config ingestion
@@ -327,6 +329,45 @@ priv fn rtw_block_destroy_info(
         return marrow.decode_block_destroy_info_resp(resp)
     }
     marrow.sim_block_destroy_info_locked(b.sim, player_id, dim, x, y, z)
+}
+
+priv fn rtw_client_clip(
+    b: HostBridge,
+    origin: marrow.Vec3d,
+    dir: marrow.Vec3d,
+    max_dist: f32,
+    block_mode: u8,
+    fluid_mode: u8,
+) -> Option<marrow.ClientClipResult> needs { sys.SysC } {
+    if b.is_server_hook || svc_recipes_is_dedicated_server(b) {
+        return .None
+    }
+    if !marrow.is_valid_client_clip_modes(block_mode, fluid_mode)
+        || !marrow.is_valid_client_clip_ray(origin, dir, max_dist)
+    {
+        return .None
+    }
+    let clamped: f32 = if max_dist > marrow.CLIENT_CLIP_MAX_DIST {
+        marrow.CLIENT_CLIP_MAX_DIST
+    } else {
+        max_dist
+    }
+    if rt_bridge_uses_live_world(b) {
+        if b.host_sync_call_fn == 0u64 {
+            return .None
+        }
+        let req: [u8; 54] = [0u8; 54]
+        if !marrow.encode_client_clip_req(mut req, origin, dir, clamped, block_mode, fluid_mode) {
+            return .None
+        }
+        let resp: [u8; 43] = [0u8; 43]
+        let rc: i32 = rt_host_sync_call_read(b, HC_CLIENT_CLIP, req, mut resp)
+        if rc != 43i32 {
+            return .None
+        }
+        return marrow.decode_client_clip_resp(resp)
+    }
+    marrow.sim_client_clip_locked(b.sim, origin, dir, clamped, block_mode, fluid_mode)
 }
 
 priv fn rtw_break_progress(mut b: HostBridge) -> Option<(i32, i32, i32, f32)> needs { sys.SysC } {
@@ -856,6 +897,41 @@ priv fn svc_wr_block_ops(bh: u64, op: u32, in_bytes: [u8], out_ptr: u64, out_cap
             .Some(info) => {
                 let buf: [u8; 10] = [0u8; 10]
                 if !marrow.encode_block_destroy_info_resp(mut buf, info) {
+                    return svc_reply_u8(out_ptr, out_cap, 0u8)
+                }
+                svc_reply_bytes(out_ptr, out_cap, buf)
+            },
+        }
+    }
+    if op == marrow.OP_WR_CLIENT_CLIP {
+        if in_bytes.len() != marrow.CLIENT_CLIP_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+        let .Some((origin, dir, max_dist, block_mode, fluid_mode)) = marrow.decode_client_clip_req(in_bytes) else {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        if !marrow.is_valid_client_clip_modes(block_mode, fluid_mode) {
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+        if b_sl[0u64].is_server_hook || svc_recipes_is_dedicated_server(b_sl[0u64]) {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_DENIED
+        }
+        if out_cap < marrow.CLIENT_CLIP_RESP_WIRE_BYTES.to_u32() {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_TOO_SMALL
+        }
+        if out_ptr == 0u64 {
+            rt_box_put<HostBridge>(bh, move b_bx)
+            return abi_vtable.SVC_ERR_BAD_ARG
+        }
+        let res: Option<marrow.ClientClipResult> = rtw_client_clip(b_sl[0u64], origin, dir, max_dist, block_mode, fluid_mode)
+        rt_box_put<HostBridge>(bh, move b_bx)
+        return match res {
+            .None => svc_reply_u8(out_ptr, out_cap, 0u8),
+            .Some(cr) => {
+                let buf: [u8; 43] = [0u8; 43]
+                if !marrow.encode_client_clip_resp(mut buf, cr) {
                     return svc_reply_u8(out_ptr, out_cap, 0u8)
                 }
                 svc_reply_bytes(out_ptr, out_cap, buf)

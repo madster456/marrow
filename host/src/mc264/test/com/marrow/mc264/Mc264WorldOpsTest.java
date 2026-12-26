@@ -342,6 +342,7 @@ public final class Mc264WorldOpsTest {
         testChunkTicketsPure();
         testPlayerItemCooldownPure();
         testBlockDestroyInfoPure();
+        testClientClipPure();
         if (ranDigBoot) {
             testChunkBlockEntitiesBootstrapped();
             ContainerInUseBootstrapChecks.run();
@@ -351,6 +352,7 @@ public final class Mc264WorldOpsTest {
             CampfireInfoBootstrapChecks.run();
             TrialSpawnerCooldownBootstrapChecks.run();
             BlockDestroyInfoBootstrapChecks.run();
+            ClientClipBootstrapChecks.run();
             SignIsWaxedBootstrapChecks.run();
         }
 
@@ -928,6 +930,696 @@ public final class Mc264WorldOpsTest {
                 ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "serverStopping", false);
                 ContainerInUseBootstrapChecks.setField(dedAd, Mc264Adapter.class, "serverStopped", true);
                 checkAbsent(dedAd, 42, 0, 1, 64, 2, "bdi: srv stopped");
+            } finally {
+                Mc264BlockOps.setClientLookup(null);
+                clientRt.shutdown();
+                dedRt.shutdown();
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpClient);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+                try {
+                    java.nio.file.Files.deleteIfExists(tmpDed);
+                } catch (java.io.IOException ignored) {
+                    // Best-effort temp directory cleanup.
+                }
+            }
+        }
+    }
+
+    private static byte[] clientClipReq(
+        double ox, double oy, double oz,
+        double dx, double dy, double dz,
+        float maxDist, int blockMode, int fluidMode
+    ) {
+        byte[] req = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES];
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 0, Double.doubleToRawLongBits(ox));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 8, Double.doubleToRawLongBits(oy));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 16, Double.doubleToRawLongBits(oz));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 24, Double.doubleToRawLongBits(dx));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 32, Double.doubleToRawLongBits(dy));
+        com.marrow.hostcore.HostCallCodec.putLe64(req, 40, Double.doubleToRawLongBits(dz));
+        com.marrow.hostcore.HostCallCodec.putLe32(req, 48, Float.floatToRawIntBits(maxDist));
+        req[52] = (byte) blockMode;
+        req[53] = (byte) fluidMode;
+        return req;
+    }
+
+    private static void testClientClipPure() {
+        final int op = com.marrow.hostcore.HostCallCodec.HC_CLIENT_CLIP;
+        final int reqLen = com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES;
+        final int respLen = com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES;
+        checkEq(182, op, "cc: HC_CLIENT_CLIP == 182");
+        checkEq(54, reqLen, "cc: reqLen == 54");
+        checkEq(43, respLen, "cc: respLen == 43");
+        check(com.marrow.hostcore.HostCallCodec.isHostCallOp(op), "cc: in HostCallCodec range");
+
+        byte[] req = clientClipReq(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f,
+            com.marrow.hostcore.HostCallCodec.CLIP_BLOCK_OUTLINE,
+            com.marrow.hostcore.HostCallCodec.CLIP_FLUID_ANY);
+        byte[] out = new byte[respLen];
+
+        // Buffer bounds, invalid modes, and unbound adapter.
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, null, reqLen, out, respLen), "cc: null in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, req, reqLen, null, respLen), "cc: null out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, req, reqLen - 1, out, respLen), "cc: short inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, new byte[reqLen + 1], reqLen + 1, out, respLen), "cc: long inLen");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, new byte[reqLen - 1], reqLen, out, respLen), "cc: short backing in");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientClip(null, req, reqLen, out, respLen - 1), "cc: short outCap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.hcClientClip(null, req, reqLen, new byte[respLen - 1], respLen), "cc: short backing out");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, clientClipReq(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f, 2, 0), reqLen, out, respLen),
+            "cc: bad blockMode 2");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, clientClipReq(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f, 255, 0), reqLen, out, respLen),
+            "cc: bad blockMode 255");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, clientClipReq(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f, 0, 3), reqLen, out, respLen),
+            "cc: bad fluidMode 3");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.hcClientClip(null, clientClipReq(0.5, 64.5, 0.5, 1.0, 0.0, 0.0, 5.0f, 0, 255), reqLen, out, respLen),
+            "cc: bad fluidMode 255");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.hcClientClip(null, req, reqLen, out, respLen), "cc: null ad direct");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_UNBOUND,
+            Mc264BlockOps.handleHostCall(null, op, req, reqLen, out, respLen), "cc: null ad dispatch");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_TOO_SMALL,
+            Mc264BlockOps.encodeClientClip(null, null, 0, 0, 0, 1, 0, 0, 5.0f, 0, 0, out, respLen - 1),
+            "cc: encode short cap");
+        checkEq(com.marrow.hostcore.HostCallCodec.HC_ERR_BAD_ARG,
+            Mc264BlockOps.encodeClientClip(null, null, 0, 0, 0, 1, 0, 0, 5.0f, 2, 0, out, respLen),
+            "cc: encode bad mode");
+        out[0] = 1;
+        checkEq(1, Mc264BlockOps.encodeClientClip(null, null, 0, 0, 0, 1, 0, 0, 5.0f, 0, 0, out, respLen),
+            "cc: encode null level/camera len");
+        checkEq(0, out[0], "cc: encode null level/camera absent");
+
+        // Default ClientLookup.clientLevel() and cameraEntity() fail closed to null.
+        Mc264BlockOps.ClientLookup stubLookup = new Mc264BlockOps.ClientLookup() {
+            @Override public net.minecraft.world.level.Level levelForDim(int dim) { return null; }
+            @Override public net.minecraft.world.entity.player.Player localPlayer() { return null; }
+            @Override public boolean isClientThread() { return false; }
+        };
+        check(stubLookup.clientLevel() == null, "cc: default clientLevel is null");
+        check(stubLookup.cameraEntity() == null, "cc: default cameraEntity is null");
+
+        // Bytecode audit: zero reflection, zero getChunk/getChunkAt, dispatches hcClientClip,
+        // calls getChunkNow + traverseBlocks + CollisionContext.of + clipWithInteractionOverride + getFluidShape.
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOps.class")) {
+            check(is != null, "cc: readable Mc264BlockOps.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean dispatches = false;
+            boolean callsChunkNow = false;
+            boolean callsTraverse = false;
+            boolean callsCollisionCtxOf = false;
+            boolean callsClipOverride = false;
+            boolean callsFluidShape = false;
+            boolean callsGetChunk = false;
+            boolean callsReflect = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                boolean inClip = mn.equals("hcClientClip")
+                    || mn.equals("encodeClientClip")
+                    || mn.startsWith("lambda$encodeClientClip$");
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (ce instanceof java.lang.classfile.instruction.InvokeInstruction inv) {
+                        String owner = inv.owner().asInternalName();
+                        String name = inv.name().stringValue();
+                        if (mn.equals("handleHostCall") && name.equals("hcClientClip")) {
+                            dispatches = true;
+                        } else if (inClip) {
+                            if (name.equals("getChunkNow")) callsChunkNow = true;
+                            if (name.equals("traverseBlocks")) callsTraverse = true;
+                            if (owner.equals("net/minecraft/world/phys/shapes/CollisionContext") && name.equals("of")) {
+                                callsCollisionCtxOf = true;
+                            }
+                            if (name.equals("clipWithInteractionOverride")) callsClipOverride = true;
+                            if (name.equals("getFluidShape")) callsFluidShape = true;
+                            if (name.equals("getChunk") || name.equals("getChunkAt")) callsGetChunk = true;
+                            if (owner.startsWith("java/lang/reflect/") || owner.equals("java/lang/Class")) {
+                                callsReflect = true;
+                            }
+                        }
+                    }
+                }
+            }
+            check(dispatches, "cc: handleHostCall dispatches hcClientClip");
+            check(callsChunkNow, "cc: encodeClientClip calls getChunkNow");
+            check(callsTraverse, "cc: encodeClientClip calls traverseBlocks");
+            check(callsCollisionCtxOf, "cc: encodeClientClip calls CollisionContext.of");
+            check(callsClipOverride, "cc: encodeClientClip calls clipWithInteractionOverride");
+            check(callsFluidShape, "cc: encodeClientClip calls getFluidShape");
+            check(!callsGetChunk, "cc: encodeClientClip never calls getChunk/getChunkAt");
+            check(!callsReflect, "cc: hcClientClip/encodeClientClip use zero reflection");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264BlockOps.class", ioe);
+        }
+
+        try (java.io.InputStream is = Mc264WorldOpsTest.class.getResourceAsStream("Mc264BlockOpsClient$1.class")) {
+            check(is != null, "cc: readable Mc264BlockOpsClient$1.class");
+            java.lang.classfile.ClassModel cm = java.lang.classfile.ClassFile.of().parse(is.readAllBytes());
+            boolean readsLevel = false;
+            boolean callsCameraEntity = false;
+            for (java.lang.classfile.MethodModel mm : cm.methods()) {
+                if (mm.code().isEmpty()) continue;
+                String mn = mm.methodName().stringValue();
+                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                    if (mn.equals("clientLevel")
+                        && ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                        && fi.name().stringValue().equals("level")) {
+                        readsLevel = true;
+                    }
+                    if (mn.equals("cameraEntity")
+                        && ce instanceof java.lang.classfile.instruction.InvokeInstruction inv
+                        && inv.name().stringValue().equals("getCameraEntity")) {
+                        callsCameraEntity = true;
+                    }
+                }
+            }
+            check(readsLevel, "cc: Mc264BlockOpsClient$1.clientLevel reads Minecraft.level");
+            check(callsCameraEntity, "cc: Mc264BlockOpsClient$1.cameraEntity calls getCameraEntity");
+        } catch (java.io.IOException ioe) {
+            throw new AssertionError("[Mc264WorldOpsTest] failed reading Mc264BlockOpsClient$1.class", ioe);
+        }
+    }
+
+    /** Isolated so compile-only MARROW_MC264_CP never loads ClientLevel, LocalPlayer, Blocks, or Bootstrap. */
+    private static final class ClientClipBootstrapChecks {
+        private ClientClipBootstrapChecks() {}
+
+        private record DecodedClip(
+            boolean hit, boolean isFluid, boolean inside, int face,
+            int x, int y, int z, int stateId, double px, double py, double pz
+        ) {}
+
+        private static final class StubChunk extends net.minecraft.world.level.chunk.LevelChunk {
+            Map<net.minecraft.core.BlockPos, BlockState> states;
+            boolean empty;
+
+            StubChunk() {
+                super(null, null);
+            }
+
+            @Override public boolean isEmpty() { return empty; }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                return states.getOrDefault(pos, Blocks.AIR.defaultBlockState());
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                return getBlockState(pos).getFluidState();
+            }
+        }
+
+        private static final class StubClientChunkCache extends net.minecraft.client.multiplayer.ClientChunkCache {
+            Map<Long, net.minecraft.world.level.chunk.LevelChunk> loaded;
+
+            StubClientChunkCache() {
+                super(null, 0);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkNow(int cx, int cz) {
+                return loaded.get(net.minecraft.world.level.ChunkPos.pack(cx, cz));
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunk(
+                int cx, int cz, net.minecraft.world.level.chunk.status.ChunkStatus status, boolean load
+            ) {
+                throw new AssertionError("CC unexpected getChunk(" + cx + ", " + cz + ", load=" + load + ")");
+            }
+        }
+
+        private static final class StubClientLevel extends net.minecraft.client.multiplayer.ClientLevel {
+            StubClientChunkCache cache;
+            boolean clientSide;
+
+            StubClientLevel() {
+                super(null, null, null, null, 0, 0, null, 0);
+            }
+
+            @Override public net.minecraft.client.multiplayer.ClientChunkCache getChunkSource() { return cache; }
+            @Override public boolean isClientSide() { return clientSide; }
+            @Override public int getMinY() { return -64; }
+            @Override public int getHeight() { return 384; }
+
+            @Override
+            public BlockState getBlockState(net.minecraft.core.BlockPos pos) {
+                if (isOutsideBuildHeight(pos)) {
+                    return Blocks.VOID_AIR.defaultBlockState();
+                }
+                net.minecraft.world.level.chunk.LevelChunk c =
+                    cache.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (c == null || c.isEmpty()) {
+                    throw new AssertionError("CC unexpected getBlockState on unloaded chunk at " + pos);
+                }
+                return c.getBlockState(pos);
+            }
+
+            @Override
+            public net.minecraft.world.level.material.FluidState getFluidState(net.minecraft.core.BlockPos pos) {
+                if (isOutsideBuildHeight(pos)) {
+                    return net.minecraft.world.level.material.Fluids.EMPTY.defaultFluidState();
+                }
+                net.minecraft.world.level.chunk.LevelChunk c =
+                    cache.getChunkNow(pos.getX() >> 4, pos.getZ() >> 4);
+                if (c == null || c.isEmpty()) {
+                    throw new AssertionError("CC unexpected getFluidState on unloaded chunk at " + pos);
+                }
+                return c.getFluidState(pos);
+            }
+
+            @Override
+            public net.minecraft.world.level.chunk.LevelChunk getChunkAt(net.minecraft.core.BlockPos pos) {
+                throw new AssertionError("CC unexpected getChunkAt(" + pos + ")");
+            }
+        }
+
+        private static void checkAbsent(
+            Mc264Adapter ad,
+            double ox, double oy, double oz,
+            double dx, double dy, double dz,
+            float maxDist, int bm, int fm, String msg
+        ) {
+            byte[] req = clientClipReq(ox, oy, oz, dx, dy, dz, maxDist, bm, fm);
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES];
+            out[0] = 1;
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_CLIP, req, req.length, out, out.length);
+            checkEq(1, rc, msg + " (rc)");
+            checkEq(0, out[0] & 0xFF, msg + " (absent tag)");
+        }
+
+        private static DecodedClip callPresent(
+            Mc264Adapter ad,
+            double ox, double oy, double oz,
+            double dx, double dy, double dz,
+            float maxDist, int bm, int fm, String msg
+        ) {
+            byte[] req = clientClipReq(ox, oy, oz, dx, dy, dz, maxDist, bm, fm);
+            byte[] out = new byte[com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES];
+            int rc = Mc264BlockOps.handleHostCall(
+                ad, com.marrow.hostcore.HostCallCodec.HC_CLIENT_CLIP, req, req.length, out, out.length);
+            checkEq(43, rc, msg + " (rc)");
+            checkEq(1, out[0] & 0xFF, msg + " (present tag)");
+            int flags = out[1] & 0xFF;
+            checkEq(0, flags & ~0x07, msg + " (reserved flag bits zero)");
+            return new DecodedClip(
+                (flags & com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_FLAG_HIT) != 0,
+                (flags & com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_FLAG_FLUID) != 0,
+                (flags & com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_FLAG_INSIDE) != 0,
+                out[2] & 0xFF,
+                com.marrow.hostcore.HostCallCodec.getLe32(out, 3),
+                com.marrow.hostcore.HostCallCodec.getLe32(out, 7),
+                com.marrow.hostcore.HostCallCodec.getLe32(out, 11),
+                com.marrow.hostcore.HostCallCodec.getLe32(out, 15),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 19)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 27)),
+                Double.longBitsToDouble(com.marrow.hostcore.HostCallCodec.getLe64(out, 35))
+            );
+        }
+
+        private static void checkMiss(DecodedClip d, String msg) {
+            check(!d.hit(), msg + " (hit=false)");
+            check(!d.isFluid(), msg + " (isFluid=false)");
+            check(!d.inside(), msg + " (inside=false)");
+            checkEq(255, d.face(), msg + " (face=255)");
+            checkEq(0, d.x(), msg + " (x=0)");
+            checkEq(0, d.y(), msg + " (y=0)");
+            checkEq(0, d.z(), msg + " (z=0)");
+            checkEq(0, d.stateId(), msg + " (stateId=0)");
+            check(d.px() == 0.0 && d.py() == 0.0 && d.pz() == 0.0, msg + " (pos=0)");
+        }
+
+        private static void checkMatchesVanilla(
+            DecodedClip got,
+            net.minecraft.world.level.Level level,
+            net.minecraft.world.entity.Entity camera,
+            double ox, double oy, double oz,
+            double dx, double dy, double dz,
+            float maxDist,
+            net.minecraft.world.level.ClipContext.Block bm,
+            net.minecraft.world.level.ClipContext.Fluid fm,
+            String msg
+        ) {
+            double len = Math.sqrt(dx * dx + dy * dy + dz * dz);
+            double dist = Math.min((double) maxDist, (double) com.marrow.hostcore.HostCallCodec.CLIENT_CLIP_MAX_DIST);
+            net.minecraft.world.phys.Vec3 from = new net.minecraft.world.phys.Vec3(ox, oy, oz);
+            net.minecraft.world.phys.Vec3 to = new net.minecraft.world.phys.Vec3(
+                ox + (dx / len) * dist, oy + (dy / len) * dist, oz + (dz / len) * dist);
+            net.minecraft.world.phys.BlockHitResult van = level.clip(
+                new net.minecraft.world.level.ClipContext(from, to, bm, fm, camera));
+            if (van.getType() == net.minecraft.world.phys.HitResult.Type.MISS) {
+                checkMiss(got, msg + " vs vanilla MISS");
+                return;
+            }
+            check(got.hit(), msg + " vs vanilla HIT");
+            checkEq(van.getBlockPos().getX(), got.x(), msg + " x");
+            checkEq(van.getBlockPos().getY(), got.y(), msg + " y");
+            checkEq(van.getBlockPos().getZ(), got.z(), msg + " z");
+            checkEq(van.getDirection().get3DDataValue(), got.face(), msg + " face");
+            check(van.isInside() == got.inside(), msg + " inside");
+            check(Math.abs(van.getLocation().x - got.px()) < 1e-12, msg + " px");
+            check(Math.abs(van.getLocation().y - got.py()) < 1e-12, msg + " py");
+            check(Math.abs(van.getLocation().z - got.pz()) < 1e-12, msg + " pz");
+        }
+
+        private static StubChunk newChunk(Object unsafe) throws Exception {
+            StubChunk c = ContainerInUseBootstrapChecks.alloc(unsafe, StubChunk.class);
+            c.states = new HashMap<>();
+            return c;
+        }
+
+        static void run() {
+            try {
+                runChecked();
+            } catch (Exception e) {
+                throw new AssertionError("[Mc264WorldOpsTest] ClientClipBootstrapChecks failed", e);
+            }
+        }
+
+        private static void runChecked() throws Exception {
+            final int COLLIDER = com.marrow.hostcore.HostCallCodec.CLIP_BLOCK_COLLIDER;
+            final int OUTLINE = com.marrow.hostcore.HostCallCodec.CLIP_BLOCK_OUTLINE;
+            final int F_NONE = com.marrow.hostcore.HostCallCodec.CLIP_FLUID_NONE;
+            final int F_SRC = com.marrow.hostcore.HostCallCodec.CLIP_FLUID_SOURCE_ONLY;
+            final int F_ANY = com.marrow.hostcore.HostCallCodec.CLIP_FLUID_ANY;
+            final var V_COL = net.minecraft.world.level.ClipContext.Block.COLLIDER;
+            final var V_OUT = net.minecraft.world.level.ClipContext.Block.OUTLINE;
+            final var VF_NONE = net.minecraft.world.level.ClipContext.Fluid.NONE;
+            final var VF_SRC = net.minecraft.world.level.ClipContext.Fluid.SOURCE_ONLY;
+            final var VF_ANY = net.minecraft.world.level.ClipContext.Fluid.ANY;
+
+            Object unsafe = ContainerInUseBootstrapChecks.getUnsafe();
+            java.nio.file.Path tmpClient = java.nio.file.Files.createTempDirectory("marrow-wops-cc-c-");
+            java.nio.file.Path tmpDed = java.nio.file.Files.createTempDirectory("marrow-wops-cc-d-");
+            HostCoreRuntime clientRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpClient, HostAbi.MC_26_4_1, true, false, false);
+            HostCoreRuntime dedRt = new HostCoreRuntime(
+                new StubCraftBackend(com.marrow.hostcore.NativeBackend.create()),
+                tmpDed, HostAbi.MC_26_4_1, true, false, true);
+            try {
+                Mc264Adapter clientAd = new Mc264Adapter(clientRt);
+                Mc264Adapter dedAd = new Mc264Adapter(dedRt);
+
+                StubChunk c00 = newChunk(unsafe);
+                StubChunk c10 = newChunk(unsafe);
+                StubChunk c20 = newChunk(unsafe);
+                StubChunk c30 = newChunk(unsafe);
+                StubChunk c40 = newChunk(unsafe);
+                StubChunk emptyChunk = newChunk(unsafe);
+                emptyChunk.empty = true;
+
+                BlockState stone = Blocks.STONE.defaultBlockState();
+                BlockState shallowWater = Blocks.WATER.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 6);
+                BlockState sourceWater = Blocks.WATER.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.LiquidBlock.LEVEL, 0);
+                BlockState waterloggedSlab = Blocks.OAK_SLAB.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.SlabBlock.TYPE,
+                        net.minecraft.world.level.block.state.properties.SlabType.BOTTOM)
+                    .setValue(net.minecraft.world.level.block.SlabBlock.WATERLOGGED, true);
+                BlockState dandelion = Blocks.DANDELION.defaultBlockState();
+                BlockState lightBlk = Blocks.LIGHT.defaultBlockState();
+                BlockState scaffold = Blocks.SCAFFOLDING.defaultBlockState()
+                    .setValue(net.minecraft.world.level.block.ScaffoldingBlock.DISTANCE, 0);
+
+                // Row z=2: shallow flowing water (level 6 -> amount 2 -> height 2/9) at x=3, stone wall at x=4.
+                c00.states.put(new net.minecraft.core.BlockPos(3, 64, 2), shallowWater);
+                c00.states.put(new net.minecraft.core.BlockPos(4, 64, 2), stone);
+                // Row z=4: source water (height 8/9) at x=3, stone wall at x=4.
+                c00.states.put(new net.minecraft.core.BlockPos(3, 64, 4), sourceWater);
+                c00.states.put(new net.minecraft.core.BlockPos(4, 64, 4), stone);
+                // Row z=6: waterlogged bottom oak slab at x=3, stone wall at x=4.
+                c00.states.put(new net.minecraft.core.BlockPos(3, 64, 6), waterloggedSlab);
+                c00.states.put(new net.minecraft.core.BlockPos(4, 64, 6), stone);
+                // Row z=8: LightBlock at x=3, ScaffoldingBlock at x=6.
+                c00.states.put(new net.minecraft.core.BlockPos(3, 64, 8), lightBlk);
+                c00.states.put(new net.minecraft.core.BlockPos(6, 64, 8), scaffold);
+                // Build-limit stone at (8, 319, 8) and chunk-edge stone at (10, 64, 15).
+                c00.states.put(new net.minecraft.core.BlockPos(8, 319, 8), stone);
+                c00.states.put(new net.minecraft.core.BlockPos(10, 64, 15), stone);
+                // Offset plant at y=80 with a clearly non-zero X offset.
+                net.minecraft.core.BlockPos flowerPos = null;
+                net.minecraft.world.phys.Vec3 flowerOff = null;
+                for (int fx = 2; fx <= 13 && flowerPos == null; fx++) {
+                    for (int fz = 3; fz <= 12; fz++) {
+                        net.minecraft.core.BlockPos cand = new net.minecraft.core.BlockPos(fx, 80, fz);
+                        net.minecraft.world.phys.Vec3 off = dandelion.getOffset(cand);
+                        if (Math.abs(off.x) > 0.08) {
+                            flowerPos = cand;
+                            flowerOff = off;
+                            break;
+                        }
+                    }
+                }
+                check(flowerPos != null && flowerOff != null, "cc: found dandelion with |offset.x| > 0.08");
+                c00.states.put(flowerPos, dandelion);
+
+                // Far block at x=70 (chunk 4,0) and in-range block at x=60 (chunk 3,0) on separate rows.
+                c40.states.put(new net.minecraft.core.BlockPos(70, 64, 12), stone);
+                c30.states.put(new net.minecraft.core.BlockPos(60, 64, 13), stone);
+
+                StubClientChunkCache cache = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientChunkCache.class);
+                cache.loaded = new HashMap<>();
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 0), c00);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(1, 0), c10);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(2, 0), c20);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(3, 0), c30);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(4, 0), c40);
+                cache.loaded.put(net.minecraft.world.level.ChunkPos.pack(0, 2), emptyChunk);
+
+                StubClientLevel clientLevel = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                clientLevel.cache = cache;
+                clientLevel.clientSide = true;
+
+                StubClientLevel otherLevel = ContainerInUseBootstrapChecks.alloc(unsafe, StubClientLevel.class);
+                otherLevel.cache = cache;
+                otherLevel.clientSide = true;
+
+                net.minecraft.client.player.LocalPlayer cam =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.client.player.LocalPlayer.class);
+                BlockDestroyInfoBootstrapChecks.initPlayer(cam, 42, clientLevel);
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(0.5, 64.0, 0.5));
+                net.minecraft.client.player.ClientInput input = new net.minecraft.client.player.ClientInput();
+                input.keyPresses = net.minecraft.world.entity.player.Input.EMPTY;
+                cam.input = input;
+
+                // Missing ClientLookup -> unavailable.
+                Mc264BlockOps.setClientLookup(null);
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: no lookup");
+
+                final boolean[] onClient = { false };
+                final net.minecraft.world.level.Level[] activeLvl = { clientLevel };
+                final net.minecraft.world.entity.Entity[] activeCam = { cam };
+                Mc264BlockOps.setClientLookup(new Mc264BlockOps.ClientLookup() {
+                    @Override public net.minecraft.world.level.Level levelForDim(int dim) { return activeLvl[0]; }
+                    @Override public net.minecraft.world.entity.player.Player localPlayer() { return cam; }
+                    @Override public boolean isClientThread() { return onClient[0]; }
+                    @Override public net.minecraft.world.level.Level clientLevel() { return activeLvl[0]; }
+                    @Override public net.minecraft.world.entity.Entity cameraEntity() { return activeCam[0]; }
+                });
+
+                // Gate checks: off-thread, dedicated server, null/non-client level, null/removed/other-level camera.
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: off-thread");
+                onClient[0] = true;
+                checkAbsent(dedAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: dedicated server");
+                activeLvl[0] = null;
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: null level");
+                activeLvl[0] = clientLevel;
+                clientLevel.clientSide = false;
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: non-client level");
+                clientLevel.clientSide = true;
+                activeCam[0] = null;
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: null camera");
+                activeCam[0] = cam;
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "removalReason", net.minecraft.world.entity.Entity.RemovalReason.DISCARDED);
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: removed camera");
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "removalReason", null);
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "level", otherLevel);
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: camera other level");
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "level", clientLevel);
+
+                // Integrated server thread rejected even if clientLookup exists.
+                net.minecraft.server.dedicated.DedicatedServer srv =
+                    ContainerInUseBootstrapChecks.alloc(unsafe, net.minecraft.server.dedicated.DedicatedServer.class);
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", Thread.currentThread());
+                ContainerInUseBootstrapChecks.setField(clientAd, Mc264Adapter.class, "server", srv);
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: server thread");
+                ContainerInUseBootstrapChecks.setField(srv, net.minecraft.server.MinecraftServer.class,
+                    "serverThread", new Thread("marrow-cc-other-server"));
+
+                // 1. Shallow flowing water (height 2/9 ~= 0.2222) in front of stone wall.
+                DecodedClip aboveFlow = callPresent(clientAd, 1.5, 64.6, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: above flowing");
+                check(aboveFlow.hit() && !aboveFlow.isFluid() && !aboveFlow.inside(), "cc: above flowing hits wall");
+                checkEq(4, aboveFlow.x(), "cc: above flowing wall x");
+                checkEq(Block.getId(stone), aboveFlow.stateId(), "cc: above flowing wall state");
+                checkMatchesVanilla(aboveFlow, clientLevel, cam, 1.5, 64.6, 2.5, 1, 0, 0, 6.0f, V_OUT, VF_ANY, "cc: above flowing");
+
+                DecodedClip belowFlow = callPresent(clientAd, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: below flowing");
+                check(belowFlow.hit() && belowFlow.isFluid() && !belowFlow.inside(), "cc: below flowing hits water");
+                checkEq(3, belowFlow.x(), "cc: below flowing water x");
+                checkEq(net.minecraft.core.Direction.WEST.get3DDataValue(), belowFlow.face(), "cc: below flowing face WEST");
+                checkEq(Block.getId(shallowWater), belowFlow.stateId(), "cc: below flowing state");
+                checkMatchesVanilla(belowFlow, clientLevel, cam, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, V_OUT, VF_ANY, "cc: below flowing");
+
+                DecodedClip downFlow = callPresent(clientAd, 3.5, 66.0, 2.5, 0, -1, 0, 6.0f, OUTLINE, F_ANY, "cc: down flowing");
+                check(downFlow.hit() && downFlow.isFluid(), "cc: down flowing hits water");
+                checkEq(net.minecraft.core.Direction.UP.get3DDataValue(), downFlow.face(), "cc: down flowing face UP");
+                check(Math.abs(downFlow.py() - (64.0 + (double) (2.0f / 9.0f))) < 1e-9, "cc: down flowing surface y");
+                checkMatchesVanilla(downFlow, clientLevel, cam, 3.5, 66.0, 2.5, 0, -1, 0, 6.0f, V_OUT, VF_ANY, "cc: down flowing");
+
+                DecodedClip flowSrcOnly = callPresent(clientAd, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_SRC, "cc: flowing SOURCE_ONLY");
+                check(flowSrcOnly.hit() && !flowSrcOnly.isFluid() && flowSrcOnly.x() == 4, "cc: SOURCE_ONLY skips flowing");
+                checkMatchesVanilla(flowSrcOnly, clientLevel, cam, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, V_OUT, VF_SRC, "cc: flowing SOURCE_ONLY");
+
+                DecodedClip flowNone = callPresent(clientAd, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, OUTLINE, F_NONE, "cc: flowing NONE");
+                check(flowNone.hit() && !flowNone.isFluid() && flowNone.x() == 4, "cc: NONE skips flowing");
+                checkMatchesVanilla(flowNone, clientLevel, cam, 1.5, 64.1, 2.5, 1, 0, 0, 6.0f, V_OUT, VF_NONE, "cc: flowing NONE");
+
+                // 2. Source water (height 8/9 ~= 0.8889): SOURCE_ONLY, ANY, NONE, and above surface.
+                DecodedClip srcHit = callPresent(clientAd, 1.5, 64.5, 4.5, 1, 0, 0, 6.0f, OUTLINE, F_SRC, "cc: source SOURCE_ONLY");
+                check(srcHit.hit() && srcHit.isFluid() && srcHit.x() == 3, "cc: SOURCE_ONLY hits source");
+                checkMatchesVanilla(srcHit, clientLevel, cam, 1.5, 64.5, 4.5, 1, 0, 0, 6.0f, V_OUT, VF_SRC, "cc: source SOURCE_ONLY");
+
+                DecodedClip srcAbove = callPresent(clientAd, 1.5, 64.95, 4.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: above source");
+                check(srcAbove.hit() && !srcAbove.isFluid() && srcAbove.x() == 4, "cc: above source hits wall");
+                checkMatchesVanilla(srcAbove, clientLevel, cam, 1.5, 64.95, 4.5, 1, 0, 0, 6.0f, V_OUT, VF_ANY, "cc: above source");
+
+                DecodedClip srcNone = callPresent(clientAd, 1.5, 64.5, 4.5, 1, 0, 0, 6.0f, OUTLINE, F_NONE, "cc: source NONE");
+                check(srcNone.hit() && !srcNone.isFluid() && srcNone.x() == 4, "cc: NONE skips source");
+
+                // 3. Waterlogged bottom slab: down ANY/SOURCE_ONLY vs NONE, horizontal upper vs lower tie.
+                DecodedClip wlDownAny = callPresent(clientAd, 3.5, 66.0, 6.5, 0, -1, 0, 6.0f, OUTLINE, F_ANY, "cc: wl slab down ANY");
+                check(wlDownAny.hit() && wlDownAny.isFluid() && wlDownAny.x() == 3, "cc: wl slab down ANY hits fluid");
+                checkEq(Block.getId(waterloggedSlab), wlDownAny.stateId(), "cc: wl slab stateId is slab");
+                check(Math.abs(wlDownAny.py() - (64.0 + (double) (8.0f / 9.0f))) < 1e-9, "cc: wl slab water y");
+                checkMatchesVanilla(wlDownAny, clientLevel, cam, 3.5, 66.0, 6.5, 0, -1, 0, 6.0f, V_OUT, VF_ANY, "cc: wl slab down ANY");
+
+                DecodedClip wlDownNone = callPresent(clientAd, 3.5, 66.0, 6.5, 0, -1, 0, 6.0f, OUTLINE, F_NONE, "cc: wl slab down NONE");
+                check(wlDownNone.hit() && !wlDownNone.isFluid() && Math.abs(wlDownNone.py() - 64.5) < 1e-9, "cc: wl slab down NONE hits slab");
+                checkMatchesVanilla(wlDownNone, clientLevel, cam, 3.5, 66.0, 6.5, 0, -1, 0, 6.0f, V_OUT, VF_NONE, "cc: wl slab down NONE");
+
+                DecodedClip wlUpperAny = callPresent(clientAd, 1.5, 64.7, 6.5, 1, 0, 0, 6.0f, OUTLINE, F_SRC, "cc: wl slab upper SRC");
+                check(wlUpperAny.hit() && wlUpperAny.isFluid() && wlUpperAny.x() == 3, "cc: wl slab upper hits fluid");
+                DecodedClip wlUpperNone = callPresent(clientAd, 1.5, 64.7, 6.5, 1, 0, 0, 6.0f, OUTLINE, F_NONE, "cc: wl slab upper NONE");
+                check(wlUpperNone.hit() && !wlUpperNone.isFluid() && wlUpperNone.x() == 4, "cc: wl slab upper NONE hits wall");
+
+                // Equal distance tie on west face of bottom slab -> block wins (isFluid == false).
+                DecodedClip wlTie = callPresent(clientAd, 1.5, 64.25, 6.5, 1, 0, 0, 6.0f, OUTLINE, F_ANY, "cc: wl slab tie");
+                check(wlTie.hit() && !wlTie.isFluid() && wlTie.x() == 3, "cc: wl slab tie prefers block");
+                checkMatchesVanilla(wlTie, clientLevel, cam, 1.5, 64.25, 6.5, 1, 0, 0, 6.0f, V_OUT, VF_ANY, "cc: wl slab tie");
+
+                // 4. Offset plant (dandelion): shifted center hits OUTLINE, misses COLLIDER; vacated unshifted edge misses OUTLINE.
+                double fxCenter = flowerPos.getX() + 0.5 + flowerOff.x;
+                double fzStart = flowerPos.getZ() - 1.5;
+                DecodedClip flOut = callPresent(clientAd, fxCenter, 80.3, fzStart, 0, 0, 1, 4.0f, OUTLINE, F_NONE, "cc: flower OUTLINE");
+                check(flOut.hit() && !flOut.isFluid() && flOut.x() == flowerPos.getX() && flOut.z() == flowerPos.getZ(),
+                    "cc: flower OUTLINE hits shifted pos");
+                checkMatchesVanilla(flOut, clientLevel, cam, fxCenter, 80.3, fzStart, 0, 0, 1, 4.0f, V_OUT, VF_NONE, "cc: flower OUTLINE");
+
+                DecodedClip flCol = callPresent(clientAd, fxCenter, 80.3, fzStart, 0, 0, 1, 4.0f, COLLIDER, F_NONE, "cc: flower COLLIDER");
+                checkMiss(flCol, "cc: flower COLLIDER misses");
+                checkMatchesVanilla(flCol, clientLevel, cam, fxCenter, 80.3, fzStart, 0, 0, 1, 4.0f, V_COL, VF_NONE, "cc: flower COLLIDER");
+
+                double fxVacated = flowerOff.x > 0.0
+                    ? flowerPos.getX() + (5.0 / 16.0) + flowerOff.x * 0.4
+                    : flowerPos.getX() + (11.0 / 16.0) + flowerOff.x * 0.4;
+                DecodedClip flVac = callPresent(clientAd, fxVacated, 80.3, fzStart, 0, 0, 1, 4.0f, OUTLINE, F_NONE, "cc: flower vacated");
+                checkMiss(flVac, "cc: flower vacated unshifted edge misses");
+                checkMatchesVanilla(flVac, clientLevel, cam, fxVacated, 80.3, fzStart, 0, 0, 1, 4.0f, V_OUT, VF_NONE, "cc: flower vacated");
+
+                // 5. Camera CollisionContext: LightBlock (holding LIGHT) and ScaffoldingBlock (above vs descending).
+                DecodedClip ltEmpty = callPresent(clientAd, 1.5, 64.5, 8.5, 1, 0, 0, 4.0f, OUTLINE, F_NONE, "cc: light empty hand");
+                checkMiss(ltEmpty, "cc: light empty hand misses");
+                cam.getInventory().setSelectedItem(new net.minecraft.world.item.ItemStack(net.minecraft.world.item.Items.LIGHT));
+                DecodedClip ltHeld = callPresent(clientAd, 1.5, 64.5, 8.5, 1, 0, 0, 4.0f, OUTLINE, F_NONE, "cc: light held");
+                check(ltHeld.hit() && ltHeld.x() == 3 && ltHeld.stateId() == Block.getId(lightBlk), "cc: light held hits");
+                cam.getInventory().setSelectedItem(net.minecraft.world.item.ItemStack.EMPTY);
+
+                ContainerInUseBootstrapChecks.setField(cam, net.minecraft.world.entity.Entity.class,
+                    "position", new net.minecraft.world.phys.Vec3(6.5, 65.0, 8.5));
+                DecodedClip scStand = callPresent(clientAd, 6.5, 66.5, 8.5, 0, -1, 0, 4.0f, COLLIDER, F_NONE, "cc: scaffold standing");
+                check(scStand.hit() && scStand.x() == 6 && scStand.y() == 64, "cc: scaffold standing hits top");
+                checkMatchesVanilla(scStand, clientLevel, cam, 6.5, 66.5, 8.5, 0, -1, 0, 4.0f, V_COL, VF_NONE, "cc: scaffold standing");
+                input.keyPresses = new net.minecraft.world.entity.player.Input(false, false, false, false, false, true, false);
+                DecodedClip scSneak = callPresent(clientAd, 6.5, 66.5, 8.5, 0, -1, 0, 4.0f, COLLIDER, F_NONE, "cc: scaffold sneaking");
+                checkMiss(scSneak, "cc: scaffold sneaking passes through");
+                checkMatchesVanilla(scSneak, clientLevel, cam, 6.5, 66.5, 8.5, 0, -1, 0, 4.0f, V_COL, VF_NONE, "cc: scaffold sneaking");
+                input.keyPresses = net.minecraft.world.entity.player.Input.EMPTY;
+
+                // 6. Inside hits (solid block and source water).
+                DecodedClip inStone = callPresent(clientAd, 4.5, 64.5, 2.5, 1, 0, 0, 4.0f, OUTLINE, F_NONE, "cc: inside stone");
+                check(inStone.hit() && inStone.inside() && !inStone.isFluid() && inStone.x() == 4, "cc: inside stone");
+                checkMatchesVanilla(inStone, clientLevel, cam, 4.5, 64.5, 2.5, 1, 0, 0, 4.0f, V_OUT, VF_NONE, "cc: inside stone");
+
+                DecodedClip inWater = callPresent(clientAd, 3.5, 64.4, 4.5, 1, 0, 0, 4.0f, OUTLINE, F_ANY, "cc: inside water");
+                check(inWater.hit() && inWater.inside() && inWater.isFluid() && inWater.x() == 3, "cc: inside water");
+                checkMatchesVanilla(inWater, clientLevel, cam, 3.5, 64.4, 4.5, 1, 0, 0, 4.0f, V_OUT, VF_ANY, "cc: inside water");
+
+                // 7. Above build height looking down at y=319, and looking up (clean miss).
+                DecodedClip topHit = callPresent(clientAd, 8.5, 321.5, 8.5, 0, -1, 0, 5.0f, OUTLINE, F_NONE, "cc: build limit down");
+                check(topHit.hit() && topHit.y() == 319 && topHit.face() == net.minecraft.core.Direction.UP.get3DDataValue(),
+                    "cc: build limit down hits 319");
+                DecodedClip skyMiss = callPresent(clientAd, 8.5, 325.0, 8.5, 0, 1, 0, 5.0f, OUTLINE, F_NONE, "cc: sky miss");
+                checkMiss(skyMiss, "cc: sky miss");
+
+                // 8. max_dist clamping to 64.0f and extreme finite dir normalization.
+                DecodedClip clampedMiss = callPresent(clientAd, 0.5, 64.5, 12.5, 1, 0, 0, 200.0f, OUTLINE, F_NONE, "cc: clamped 64 miss");
+                checkMiss(clampedMiss, "cc: x=70 beyond clamped 64.0");
+                DecodedClip inRange = callPresent(clientAd, 0.5, 64.5, 13.5, 1.0e200, 0, 0, 200.0f, OUTLINE, F_NONE, "cc: 1e200 dir hit 60");
+                check(inRange.hit() && inRange.x() == 60, "cc: x=60 within clamped 64.0 with 1e200 dir");
+                DecodedClip tinyDir = callPresent(clientAd, 1.5, 64.6, 2.5, 1.0e-200, 0, 0, 6.0f, OUTLINE, F_NONE, "cc: 1e-200 dir");
+                check(tinyDir.hit() && tinyDir.x() == 4, "cc: 1e-200 dir normalizes cleanly");
+
+                // 9. Exact chunk-corner origin (0.0, 64.5, 0.0) aiming (+1, 0, +1) with (-1,-1) and (0,-1) unloaded.
+                DecodedClip corner = callPresent(clientAd, 0.0, 64.5, 0.0, 1, 0, 1, 2.0f, OUTLINE, F_NONE, "cc: chunk corner nudge");
+                checkMiss(corner, "cc: chunk corner backward nudge does not abort");
+
+                // 10. Unloaded and empty chunks (start, cross-before-hit, hit-before-unloaded).
+                checkAbsent(clientAd, 1.5, 64.5, 20.5, 0, 0, 1, 4.0f, OUTLINE, F_NONE, "cc: unloaded start");
+                checkAbsent(clientAd, 1.5, 64.5, 35.5, 0, 0, 1, 4.0f, OUTLINE, F_NONE, "cc: empty start");
+                checkAbsent(clientAd, 11.5, 64.5, 14.5, 0, 0, 1, 5.0f, OUTLINE, F_NONE, "cc: crosses into unloaded (0,1)");
+                DecodedClip edgeHit = callPresent(clientAd, 10.5, 64.5, 13.5, 0, 0, 1, 5.0f, OUTLINE, F_NONE, "cc: hit before unloaded");
+                check(edgeHit.hit() && edgeHit.z() == 15, "cc: hits z=15 before unloaded (0,1)");
+
+                // 11. Non-finite, zero dir, non-positive max_dist, and out-of-bounds origin -> unavailable.
+                checkAbsent(clientAd, Double.NaN, 64.5, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: nan ox");
+                checkAbsent(clientAd, 1.5, Double.POSITIVE_INFINITY, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: inf oy");
+                checkAbsent(clientAd, 1.5, 64.5, Double.NEGATIVE_INFINITY, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: -inf oz");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, Double.NaN, 0, 1, 5.0f, OUTLINE, F_NONE, "cc: nan dx");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 0, Double.POSITIVE_INFINITY, 0, 5.0f, OUTLINE, F_NONE, "cc: inf dy");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 0, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: zero dir");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, -0.0, -0.0, -0.0, 5.0f, OUTLINE, F_NONE, "cc: -zero dir");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, 0.0f, OUTLINE, F_NONE, "cc: zero dist");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, -0.0f, OUTLINE, F_NONE, "cc: -zero dist");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, -2.0f, OUTLINE, F_NONE, "cc: neg dist");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, Float.NaN, OUTLINE, F_NONE, "cc: nan dist");
+                checkAbsent(clientAd, 1.5, 64.5, 2.5, 1, 0, 0, Float.POSITIVE_INFINITY, OUTLINE, F_NONE, "cc: inf dist");
+                checkAbsent(clientAd, 30_000_000.0, 64.5, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: oob +x");
+                checkAbsent(clientAd, -30_000_000.5, 64.5, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: oob -x");
+                checkAbsent(clientAd, 1.5, 64.5, 30_000_000.0, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: oob +z");
+                checkAbsent(clientAd, 1.5, 20_000_000.5, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: oob +y");
+                checkAbsent(clientAd, 1.5, -20_000_000.5, 2.5, 1, 0, 0, 5.0f, OUTLINE, F_NONE, "cc: oob -y");
             } finally {
                 Mc264BlockOps.setClientLookup(null);
                 clientRt.shutdown();

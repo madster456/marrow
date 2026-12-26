@@ -1136,6 +1136,25 @@ priv fn mock_dispatch(
                 mock_finish(lm, 4u64)
             }
         },
+        0x07C2u32 => {
+            if in_bytes.len() != CLIENT_CLIP_REQ_WIRE_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            let ox: f64 = wire.get_f64_le(in_bytes, 0u64)
+            if ox == 10.0f64 { out[0u64] = 0u8; return mock_finish(lm, 1u64) }
+            if ox == 11.0f64 { out[0u64] = 1u8; return mock_finish(lm, 42u64) }
+            if ox == 12.0f64 { out[0u64] = 2u8; return mock_finish(lm, 43u64) }
+            if ox == 13.0f64 { return abi_vtable.SVC_ERR_DENIED }
+            if ox == 14.0f64 {
+                let _ = encode_client_clip_resp(mut out, client_clip_miss())
+                return mock_finish(lm, 43u64)
+            }
+            let _ = encode_client_clip_resp(mut out, ClientClipResult {
+                hit: true, is_fluid: true, inside: false, face: prim.FACE_UP,
+                x: 3i32, y: 64i32, z: -2i32, state_id: 88u32,
+                pos: Vec3d { x: 3.25f64, y: 64.5f64, z: -1.75f64 },
+            })
+            if ox == 15.0f64 { out[1u64] = out[1u64] | 0x80u8 }
+            mock_finish(lm, 43u64)
+        },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
         // 8: WorldWrite
@@ -7794,6 +7813,68 @@ test "issue_1184_bmod_ui_client_option_wire_and_gates" {
         provide { marrow.Ui = BmodUiLayer(unbound) } {
             let text: [u8; 8] = [0u8; 8]
             assert Ui.client_option("fov", .None, mut text) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1201_bmod_client_clip_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_WRITE)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    let dir: Vec3d = Vec3d { x: 0.0f64, y: -1.0f64, z: 0.5f64 }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx) } {
+            let .Some(ok) = WorldRead.client_clip(Vec3d { x: 1.5f64, y: 66.0f64, z: -2.5f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) else { assert false; return }
+            assert ok.hit && ok.is_fluid && !ok.inside && ok.face == prim.FACE_UP
+            assert ok.x == 3i32 && ok.y == 64i32 && ok.z == -2i32 && ok.state_id == 88u32
+            assert ok.pos.x == 3.25f64 && ok.pos.y == 64.5f64 && ok.pos.z == -1.75f64
+            assert mock_last_op(s) == (abi_vtable.SVC_WORLD_READ, OP_WR_CLIENT_CLIP)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == 54u64
+            assert wire.get_f64_le(req.view_of(), 0u64) == 1.5f64
+            assert wire.get_f64_le(req.view_of(), 8u64) == 66.0f64
+            assert wire.get_f64_le(req.view_of(), 16u64) == -2.5f64
+            assert wire.get_f32_le(req.view_of(), 48u64) == 6.0f32
+            assert req[52u64] == CLIP_BLOCK_OUTLINE && req[53u64] == CLIP_FLUID_ANY
+
+            // Clean miss and future flag bit preserved.
+            let .Some(ms) = WorldRead.client_clip(Vec3d { x: 14.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_COLLIDER, CLIP_FLUID_NONE) else { assert false; return }
+            assert !ms.hit && !ms.is_fluid && !ms.inside && ms.face == prim.FACE_NONE && ms.state_id == 0u32
+            let .Some(fut) = WorldRead.client_clip(Vec3d { x: 15.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_SOURCE_ONLY) else { assert false; return }
+            assert fut.hit && fut.is_fluid && fut.state_id == 88u32
+
+            // Absent, short, bad tag, and denied.
+            assert WorldRead.client_clip(Vec3d { x: 10.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 11.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 12.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 13.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+
+            // Invalid modes / ray rejected locally with no vtable call.
+            let before_bad: u64 = mock_call_count(s)
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, 2u8, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, 3u8) is .None
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 0.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert WorldRead.client_clip(Vec3d { x: 30_000_000.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+            assert mock_call_count(s) == before_bad
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 1u64 && errs[0u64].op == OP_WR_CLIENT_CLIP && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.WorldRead = BmodWorldReadLayer(ctx_no) } {
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+        }
+        provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
+            assert WorldRead.client_clip(Vec3d { x: 1.0f64, y: 64.0f64, z: 0.0f64 }, dir, 6.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
         }
         assert mock_call_count(s) == before_no
     }

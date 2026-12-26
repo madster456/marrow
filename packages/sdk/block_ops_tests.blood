@@ -653,3 +653,210 @@ test "issue_1173_block_destroy_info_codec_and_sim_host" {
         assert WorldRead.block_destroy_info(9u32, 0i32, 1i32, 64i32, 2i32) == .Some(zero_spd)
     }
 }
+
+@budget(max_heap_allocs: 0)
+priv fn bot_cc_eq(a: ClientClipResult, b: ClientClipResult) -> bool {
+    a.hit == b.hit
+        && a.is_fluid == b.is_fluid
+        && a.inside == b.inside
+        && a.face == b.face
+        && a.x == b.x
+        && a.y == b.y
+        && a.z == b.z
+        && a.state_id == b.state_id
+        && a.pos.x.to_bits() == b.pos.x.to_bits()
+        && a.pos.y.to_bits() == b.pos.y.to_bits()
+        && a.pos.z.to_bits() == b.pos.z.to_bits()
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bot_cc_codec_zero_alloc(res: ClientClipResult) -> Option<ClientClipResult> {
+    let req: [u8; 54] = [0u8; 54]
+    let o: Vec3d = Vec3d { x: 1.5f64, y: 64.62f64, z: -2.25f64 }
+    let d: Vec3d = Vec3d { x: 0.0f64, y: -0.5f64, z: 1.0f64 }
+    if !encode_client_clip_req(mut req, o, d, 12.5f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) {
+        return .None
+    }
+    let .Some((_ro, _rd, rmd, rbm, rfm)) = decode_client_clip_req(req) else {
+        return .None
+    }
+    if rmd != 12.5f32 || rbm != CLIP_BLOCK_OUTLINE || rfm != CLIP_FLUID_ANY {
+        return .None
+    }
+    let resp: [u8; 43] = [0u8; 43]
+    if !encode_client_clip_resp(mut resp, res) {
+        return .None
+    }
+    decode_client_clip_resp(resp)
+}
+
+test "issue_1201_client_clip_codec_validation_and_sim_host" {
+    assert CLIENT_CLIP_REQ_WIRE_BYTES == 54u64
+    assert CLIENT_CLIP_RESP_WIRE_BYTES == 43u64
+    assert CLIP_BLOCK_COLLIDER == 0u8
+    assert CLIP_BLOCK_OUTLINE == 1u8
+    assert CLIP_FLUID_NONE == 0u8
+    assert CLIP_FLUID_SOURCE_ONLY == 1u8
+    assert CLIP_FLUID_ANY == 2u8
+    assert CLIENT_CLIP_FLAG_HIT == 1u8
+    assert CLIENT_CLIP_FLAG_FLUID == 2u8
+    assert CLIENT_CLIP_FLAG_INSIDE == 4u8
+    assert CLIENT_CLIP_MAX_DIST == 64.0f32
+
+    // Mode validation.
+    assert is_valid_client_clip_modes(CLIP_BLOCK_COLLIDER, CLIP_FLUID_NONE)
+    assert is_valid_client_clip_modes(CLIP_BLOCK_COLLIDER, CLIP_FLUID_SOURCE_ONLY)
+    assert is_valid_client_clip_modes(CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY)
+    assert !is_valid_client_clip_modes(2u8, CLIP_FLUID_NONE)
+    assert !is_valid_client_clip_modes(255u8, CLIP_FLUID_NONE)
+    assert !is_valid_client_clip_modes(CLIP_BLOCK_OUTLINE, 3u8)
+    assert !is_valid_client_clip_modes(CLIP_BLOCK_OUTLINE, 255u8)
+
+    // Ray validation (finite, bounds, non-zero dir, positive max_dist).
+    let eye: Vec3d = Vec3d { x: 0.5f64, y: 64.5f64, z: 0.5f64 }
+    let fwd: Vec3d = Vec3d { x: 1.0f64, y: 0.0f64, z: 0.0f64 }
+    let nand: f64 = f64.from_bits(0x7FF8_0000_0000_0000u64)
+    let infd: f64 = f64.from_bits(0x7FF0_0000_0000_0000u64)
+    let ninfd: f64 = f64.from_bits(0xFFF0_0000_0000_0000u64)
+    let nzd: f64 = f64.from_bits(0x8000_0000_0000_0000u64)
+    let nanf: f32 = f32.from_bits(0x7FC0_0000u32)
+    let inff: f32 = f32.from_bits(0x7F80_0000u32)
+    let nzf: f32 = f32.from_bits(0x8000_0000u32)
+
+    assert is_valid_client_clip_ray(eye, fwd, 4.5f32)
+    assert is_valid_client_clip_ray(eye, fwd, 200.0f32)
+    assert is_valid_client_clip_ray(Vec3d { x: -30_000_000.0f64, y: -20_000_000.0f64, z: 29_999_999.9f64 }, fwd, 1.0f32)
+    assert is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: 20_000_000.0f64, z: 0.0f64 }, Vec3d { x: 1.0e-200f64, y: 0.0f64, z: 0.0f64 }, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 30_000_000.0f64, y: 64.0f64, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: -30_000_000.1f64, y: 64.0f64, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: 64.0f64, z: 30_000_000.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: 20_000_000.1f64, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: -20_000_000.1f64, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: nand, y: 0.0f64, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: infd, z: 0.0f64 }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(Vec3d { x: 0.0f64, y: 0.0f64, z: ninfd }, fwd, 1.0f32)
+    assert !is_valid_client_clip_ray(eye, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 1.0f32)
+    assert !is_valid_client_clip_ray(eye, Vec3d { x: nzd, y: nzd, z: nzd }, 1.0f32)
+    assert !is_valid_client_clip_ray(eye, Vec3d { x: nand, y: 0.0f64, z: 1.0f64 }, 1.0f32)
+    assert !is_valid_client_clip_ray(eye, Vec3d { x: 0.0f64, y: infd, z: 0.0f64 }, 1.0f32)
+    assert !is_valid_client_clip_ray(eye, fwd, 0.0f32)
+    assert !is_valid_client_clip_ray(eye, fwd, nzf)
+    assert !is_valid_client_clip_ray(eye, fwd, -1.0f32)
+    assert !is_valid_client_clip_ray(eye, fwd, nanf)
+    assert !is_valid_client_clip_ray(eye, fwd, inff)
+
+    // Request encode/decode and length checks.
+    let short_req: [u8; 53] = [0u8; 53]
+    let long_req: [u8; 55] = [0u8; 55]
+    assert !encode_client_clip_req(mut short_req, eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY)
+    assert decode_client_clip_req(short_req) is .None
+    assert decode_client_clip_req(long_req) is .None
+    let req: [u8; 54] = [0u8; 54]
+    assert encode_client_clip_req(mut req, Vec3d { x: -3.5f64, y: 70.25f64, z: 9.75f64 }, Vec3d { x: 0.25f64, y: -0.5f64, z: 0.75f64 }, 8.5f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_SOURCE_ONLY)
+    let .Some((ro, rd, rmd, rbm, rfm)) = decode_client_clip_req(req) else { assert false; return }
+    assert ro.x == -3.5f64 && ro.y == 70.25f64 && ro.z == 9.75f64
+    assert rd.x == 0.25f64 && rd.y == -0.5f64 && rd.z == 0.75f64
+    assert rmd == 8.5f32 && rbm == CLIP_BLOCK_OUTLINE && rfm == CLIP_FLUID_SOURCE_ONLY
+
+    // Response encode/decode (zero-alloc), -0.0 folding, miss normalization, future flag bits, and rejections.
+    let hit: ClientClipResult = ClientClipResult {
+        hit: true,
+        is_fluid: true,
+        inside: true,
+        face: prim.FACE_UP,
+        x: -4i32,
+        y: 64i32,
+        z: 12i32,
+        state_id: 345u32,
+        pos: Vec3d { x: nzd, y: 64.222222f64, z: 12.5f64 },
+    }
+    let expected_hit: ClientClipResult = ClientClipResult {
+        hit: true,
+        is_fluid: true,
+        inside: true,
+        face: prim.FACE_UP,
+        x: -4i32,
+        y: 64i32,
+        z: 12i32,
+        state_id: 345u32,
+        pos: Vec3d { x: 0.0f64, y: 64.222222f64, z: 12.5f64 },
+    }
+    let .Some(rt_hit) = bot_cc_codec_zero_alloc(hit) else { assert false; return }
+    assert bot_cc_eq(rt_hit, expected_hit)
+
+    let dirty_miss: ClientClipResult = ClientClipResult {
+        hit: false, is_fluid: true, inside: true, face: prim.FACE_EAST,
+        x: 9i32, y: 9i32, z: 9i32, state_id: 99u32,
+        pos: Vec3d { x: 1.0f64, y: 2.0f64, z: 3.0f64 },
+    }
+    let .Some(rt_miss) = bot_cc_codec_zero_alloc(dirty_miss) else { assert false; return }
+    assert bot_cc_eq(rt_miss, client_clip_miss())
+
+    let short_resp: [u8; 42] = [1u8; 42]
+    let long_resp: [u8; 44] = [1u8; 44]
+    assert !encode_client_clip_resp(mut short_resp, expected_hit)
+    assert decode_client_clip_resp([0u8]) is .None
+    assert decode_client_clip_resp(short_resp) is .None
+    assert decode_client_clip_resp(long_resp) is .None
+
+    let raw: [u8; 43] = [0u8; 43]
+    assert encode_client_clip_resp(mut raw, expected_hit)
+    raw[0u64] = 0u8
+    assert decode_client_clip_resp(raw) is .None
+    raw[0u64] = 2u8
+    assert decode_client_clip_resp(raw) is .None
+    raw[0u64] = 1u8
+    // Unknown future flag bits 3..7 are ignored.
+    raw[1u64] = raw[1u64] | 0xF8u8
+    let .Some(fut) = decode_client_clip_resp(raw) else { assert false; return }
+    assert bot_cc_eq(fut, expected_hit)
+    // Invalid face rejected.
+    raw[2u64] = 6u8
+    assert decode_client_clip_resp(raw) is .None
+    raw[2u64] = prim.FACE_NONE
+    assert decode_client_clip_resp(raw) is .Some(_)
+    // Non-finite hit pos rejected.
+    wire.put_f64_le(mut raw, 19u64, nand)
+    assert decode_client_clip_resp(raw) is .None
+    // Encode rejects invalid face and non-finite pos on hits.
+    assert !encode_client_clip_resp(mut raw, ClientClipResult {
+        hit: true, is_fluid: false, inside: false, face: 7u8,
+        x: 0i32, y: 0i32, z: 0i32, state_id: 1u32, pos: eye,
+    })
+    assert !encode_client_clip_resp(mut raw, ClientClipResult {
+        hit: true, is_fluid: false, inside: false, face: prim.FACE_UP,
+        x: 0i32, y: 0i32, z: 0i32, state_id: 1u32, pos: Vec3d { x: 0.0f64, y: infd, z: 0.0f64 },
+    })
+
+    // SimHost parity: default unavailable, explicit hit/miss/unavailable per (block_mode, fluid_mode),
+    // invalid input rejection, overwrite, and clear.
+    let s = sim_new()
+    defer std.sync.Shared.release_mutex<SimState>(move s)
+    provide { SimHost(s) } {
+        assert WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+    }
+    sim_set_client_clip(s, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY, .Some(hit))
+    sim_set_client_clip(s, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE, .Some(client_clip_miss()))
+    sim_set_client_clip(s, CLIP_BLOCK_COLLIDER, CLIP_FLUID_NONE, .None)
+    sim_set_client_clip(s, 9u8, CLIP_FLUID_NONE, .Some(expected_hit))
+    provide { SimHost(s) } {
+        let .Some(g1) = WorldRead.client_clip(eye, fwd, 200.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) else { assert false; return }
+        assert bot_cc_eq(g1, expected_hit)
+        let .Some(g2) = WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) else { assert false; return }
+        assert bot_cc_eq(g2, client_clip_miss())
+        assert WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_COLLIDER, CLIP_FLUID_NONE) is .None
+        assert WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_SOURCE_ONLY) is .None
+        assert WorldRead.client_clip(eye, fwd, 5.0f32, 9u8, CLIP_FLUID_NONE) is .None
+        assert WorldRead.client_clip(eye, Vec3d { x: 0.0f64, y: 0.0f64, z: 0.0f64 }, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) is .None
+        assert WorldRead.client_clip(eye, fwd, 0.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) is .None
+        assert WorldRead.client_clip(eye, fwd, nanf, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) is .None
+    }
+    sim_set_client_clip(s, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY, .Some(client_clip_miss()))
+    sim_clear_client_clip(s, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE)
+    sim_clear_client_clip(s, CLIP_BLOCK_COLLIDER, CLIP_FLUID_ANY)
+    provide { SimHost(s) } {
+        let .Some(g3) = WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_ANY) else { assert false; return }
+        assert !g3.hit
+        assert WorldRead.client_clip(eye, fwd, 5.0f32, CLIP_BLOCK_OUTLINE, CLIP_FLUID_NONE) is .None
+    }
+}

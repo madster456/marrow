@@ -40,6 +40,7 @@ import net.minecraft.server.ReloadableServerRegistries;
 import net.minecraft.server.level.ServerLevel;
 import net.minecraft.server.level.ServerPlayer;
 import net.minecraft.stats.Stats;
+import net.minecraft.util.Mth;
 import net.minecraft.world.InteractionHand;
 import net.minecraft.world.InteractionResult;
 import net.minecraft.world.attribute.EnvironmentAttributeReader;
@@ -59,6 +60,7 @@ import net.minecraft.world.item.enchantment.Enchantment;
 import net.minecraft.world.item.enchantment.EnchantmentHelper;
 import net.minecraft.world.item.enchantment.Enchantments;
 import net.minecraft.world.level.BlockGetter;
+import net.minecraft.world.level.ClipContext;
 import net.minecraft.world.level.EmptyBlockGetter;
 import net.minecraft.world.level.GameType;
 import net.minecraft.world.level.Level;
@@ -96,6 +98,7 @@ import net.minecraft.world.level.storage.loot.LootTable;
 import net.minecraft.world.level.storage.loot.parameters.LootContextParams;
 import net.minecraft.world.phys.AABB;
 import net.minecraft.world.phys.BlockHitResult;
+import net.minecraft.world.phys.HitResult;
 import net.minecraft.world.phys.Vec3;
 import net.minecraft.world.phys.shapes.CollisionContext;
 import net.minecraft.world.phys.shapes.VoxelShape;
@@ -116,6 +119,12 @@ public final class Mc264BlockOps {
         Player localPlayer();
         boolean isClientThread();
         default GameType localPlayerGameMode() {
+            return null;
+        }
+        default Level clientLevel() {
+            return null;
+        }
+        default Entity cameraEntity() {
             return null;
         }
     }
@@ -1305,6 +1314,7 @@ public final class Mc264BlockOps {
             case HostCallCodec.HC_PLACE_BLOCK_AS -> hcPlaceBlockAs(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_TOOL_CHECK -> hcBlockToolCheck(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_BLOCK_DESTROY_INFO -> hcBlockDestroyInfo(ad, in, inLen, out, outCap);
+            case HostCallCodec.HC_CLIENT_CLIP -> hcClientClip(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_GET_BLOCK -> Mc264CustomFeatures.hcFeatureGetBlock(in, inLen, out, outCap);
             case HostCallCodec.HC_FEATURE_SET_BLOCK -> Mc264CustomFeatures.hcFeatureSetBlock(ad, in, inLen, out, outCap);
             case HostCallCodec.HC_PLACE_FEATURE -> Mc264CustomFeatures.hcPlaceFeature(ad, in, inLen, out, outCap);
@@ -1624,6 +1634,253 @@ public final class Mc264BlockOps {
         boolean restricted = player.blockActionRestricted(level, pos, gameType);
         float rawProgress = state.getDestroyProgress(player, level, pos);
         return HostCallCodec.encodeBlockDestroyInfo(out, 0, outCap, Block.getId(state), rawProgress, restricted);
+    }
+
+    /** Hard upper bound on DDA cells visited by {@link #encodeClientClip} (64 * sqrt(3) is ~111). */
+    private static final int CLIENT_CLIP_MAX_STEPS = 256;
+
+    /**
+     * Client-only, read-only handler for {@link HostCallCodec#HC_CLIENT_CLIP}
+     * ({@code WorldRead.client_clip}). Clips a ray against the active {@code ClientLevel} using
+     * {@code CollisionContext.of(cameraEntity)} and actual {@code FluidState.getShape} geometry,
+     * restricted to loaded client chunks with zero chunk loads, zero reflection, and zero server data.
+     */
+    static int hcClientClip(Mc264Adapter ad, byte[] in, int inLen, byte[] out, int outCap) {
+        if (in == null || out == null
+            || inLen != HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES
+            || in.length < HostCallCodec.CLIENT_CLIP_REQ_WIRE_BYTES) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (outCap < HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        int blockMode = in[52] & 0xFF;
+        int fluidMode = in[53] & 0xFF;
+        if (!HostCallCodec.isValidClientClipModes(blockMode, fluidMode)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (ad == null) {
+            return HostCallCodec.HC_ERR_UNBOUND;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || rt.isDedicatedServer()) {
+            out[0] = 0;
+            return 1;
+        }
+        MinecraftServer srv = ad.server();
+        if (srv != null && srv.isSameThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        ClientLookup cl = clientLookup;
+        if (cl == null || !cl.isClientThread()) {
+            out[0] = 0;
+            return 1;
+        }
+        double ox = Double.longBitsToDouble(HostCallCodec.getLe64(in, 0));
+        double oy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 8));
+        double oz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 16));
+        double dx = Double.longBitsToDouble(HostCallCodec.getLe64(in, 24));
+        double dy = Double.longBitsToDouble(HostCallCodec.getLe64(in, 32));
+        double dz = Double.longBitsToDouble(HostCallCodec.getLe64(in, 40));
+        float maxDist = Float.intBitsToFloat(HostCallCodec.getLe32(in, 48));
+        return encodeClientClip(
+            cl.clientLevel(), cl.cameraEntity(),
+            ox, oy, oz, dx, dy, dz, maxDist, blockMode, fluidMode,
+            out, outCap
+        );
+    }
+
+    /**
+     * Evaluates and encodes {@link HostCallCodec#HC_CLIENT_CLIP} for an already-resolved client
+     * {@code level} and {@code camera} entity without loading chunks.
+     *
+     * <p>Returns {@code 1} with {@code out[0] == 0} (unavailable) when {@code level} is null or
+     * not client-side, {@code camera} is null, removed, or in another level, ray inputs are
+     * non-finite/zero-direction/non-positive/outside world bounds, the start chunk is unloaded or
+     * empty, or the ray enters an unloaded or empty chunk before hitting a shape. Returns a
+     * 43-byte present response for both a hit and a clean miss.
+     */
+    static int encodeClientClip(
+        Level level,
+        Entity camera,
+        double ox, double oy, double oz,
+        double dx, double dy, double dz,
+        float maxDist,
+        int blockMode,
+        int fluidMode,
+        byte[] out,
+        int outCap
+    ) {
+        if (out == null || outCap < HostCallCodec.CLIENT_CLIP_RESP_WIRE_BYTES || out.length < outCap) {
+            return HostCallCodec.HC_ERR_TOO_SMALL;
+        }
+        if (!HostCallCodec.isValidClientClipModes(blockMode, fluidMode)) {
+            return HostCallCodec.HC_ERR_BAD_ARG;
+        }
+        if (level == null || !level.isClientSide()
+            || camera == null || camera.isRemoved() || camera.level() != level) {
+            out[0] = 0;
+            return 1;
+        }
+        if (!HostCallCodec.isValidClientClipRay(ox, oy, oz, dx, dy, dz, maxDist)) {
+            out[0] = 0;
+            return 1;
+        }
+        // Scale by the largest component so extreme finite vectors neither overflow nor underflow.
+        double maxAbs = Math.max(Math.abs(dx), Math.max(Math.abs(dy), Math.abs(dz)));
+        if (!(maxAbs > 0.0d) || !Double.isFinite(maxAbs)) {
+            out[0] = 0;
+            return 1;
+        }
+        double sdx = dx / maxAbs;
+        double sdy = dy / maxAbs;
+        double sdz = dz / maxAbs;
+        double len = Math.sqrt(sdx * sdx + sdy * sdy + sdz * sdz);
+        double nx = sdx / len;
+        double ny = sdy / len;
+        double nz = sdz / len;
+        double dist = Math.min((double) maxDist, (double) HostCallCodec.CLIENT_CLIP_MAX_DIST);
+        double tx = ox + nx * dist;
+        double ty = oy + ny * dist;
+        double tz = oz + nz * dist;
+        if (!Double.isFinite(tx) || !Double.isFinite(ty) || !Double.isFinite(tz)) {
+            out[0] = 0;
+            return 1;
+        }
+        net.minecraft.world.level.chunk.ChunkSource cs = level.getChunkSource();
+        if (cs == null) {
+            out[0] = 0;
+            return 1;
+        }
+        int startCx = Mth.floor(ox) >> 4;
+        int startCz = Mth.floor(oz) >> 4;
+        LevelChunk startChunk = cs.getChunkNow(startCx, startCz);
+        if (startChunk == null || startChunk.isEmpty()) {
+            out[0] = 0;
+            return 1;
+        }
+
+        ClipContext.Block bm = blockMode == HostCallCodec.CLIP_BLOCK_OUTLINE
+            ? ClipContext.Block.OUTLINE
+            : ClipContext.Block.COLLIDER;
+        ClipContext.Fluid fm = switch (fluidMode) {
+            case HostCallCodec.CLIP_FLUID_SOURCE_ONLY -> ClipContext.Fluid.SOURCE_ONLY;
+            case HostCallCodec.CLIP_FLUID_ANY -> ClipContext.Fluid.ANY;
+            default -> ClipContext.Fluid.NONE;
+        };
+        Vec3 from = new Vec3(ox, oy, oz);
+        Vec3 to = new Vec3(tx, ty, tz);
+        ClipContext ctx = new ClipContext(from, to, bm, fm, CollisionContext.of(camera));
+
+        // state: [0]=steps, [1]=outcome (0=miss, 1=hit, 2=unloaded, 3=stop-miss),
+        //        [2]=stateId, [3]=isFluid, [4]=enteredStartChunk
+        final int[] state = new int[5];
+        final int[] cachedChunk = { startCx, startCz };
+        final LevelChunk[] cachedRef = { startChunk };
+        final BlockHitResult[] hitRef = new BlockHitResult[1];
+
+        BlockGetter.traverseBlocks(from, to, ctx, (c, pos) -> {
+            int step = state[0]++;
+            if (step >= CLIENT_CLIP_MAX_STEPS) {
+                state[1] = 3;
+                return Boolean.TRUE;
+            }
+            int px = pos.getX();
+            int pz = pos.getZ();
+            if (px < -Level.MAX_LEVEL_SIZE || px >= Level.MAX_LEVEL_SIZE
+                || pz < -Level.MAX_LEVEL_SIZE || pz >= Level.MAX_LEVEL_SIZE) {
+                // BlockGetter.traverseBlocks nudges `from` backward by -1e-7 * (to - from),
+                // which can step into up to 3 neighbor cells before entering the start chunk.
+                if (state[4] == 0 && step < 4) {
+                    return null;
+                }
+                state[1] = 3;
+                return Boolean.TRUE;
+            }
+            int cx = px >> 4;
+            int cz = pz >> 4;
+            LevelChunk chunk;
+            if (cx == cachedChunk[0] && cz == cachedChunk[1]) {
+                chunk = cachedRef[0];
+            } else {
+                chunk = cs.getChunkNow(cx, cz);
+                if (chunk == null || chunk.isEmpty()) {
+                    if (state[4] == 0 && step < 4) {
+                        return null;
+                    }
+                    state[1] = 2;
+                    return Boolean.TRUE;
+                }
+                cachedChunk[0] = cx;
+                cachedChunk[1] = cz;
+                cachedRef[0] = chunk;
+            }
+            if (cx == startCx && cz == startCz) {
+                state[4] = 1;
+            }
+            if (level.isOutsideBuildHeight(pos)) {
+                return null;
+            }
+            BlockState blockState = chunk.getBlockState(pos);
+            if (blockState == null) {
+                return null;
+            }
+            FluidState fluidState = chunk.getFluidState(pos);
+            Vec3 cFrom = c.getFrom();
+            Vec3 cTo = c.getTo();
+            VoxelShape blockShape = c.getBlockShape(blockState, level, pos);
+            BlockHitResult blockHit = level.clipWithInteractionOverride(cFrom, cTo, pos, blockShape, blockState);
+            BlockHitResult fluidHit = null;
+            if (fluidState != null && !fluidState.isEmpty()) {
+                VoxelShape fluidShape = c.getFluidShape(fluidState, level, pos);
+                fluidHit = fluidShape.clip(cFrom, cTo, pos);
+            }
+            double blockDist = blockHit == null ? Double.MAX_VALUE : cFrom.distanceToSqr(blockHit.getLocation());
+            double fluidDist = fluidHit == null ? Double.MAX_VALUE : cFrom.distanceToSqr(fluidHit.getLocation());
+            if (blockDist <= fluidDist) {
+                if (blockHit == null) {
+                    return null;
+                }
+                hitRef[0] = blockHit;
+                state[1] = 1;
+                state[2] = Block.getId(blockState);
+                state[3] = 0;
+                return Boolean.TRUE;
+            }
+            if (fluidHit == null) {
+                return null;
+            }
+            hitRef[0] = fluidHit;
+            state[1] = 1;
+            state[2] = Block.getId(blockState);
+            state[3] = 1;
+            return Boolean.TRUE;
+        }, c -> Boolean.FALSE);
+
+        if (state[1] == 2) {
+            out[0] = 0;
+            return 1;
+        }
+        BlockHitResult hit = hitRef[0];
+        if (state[1] != 1 || hit == null || hit.getType() != HitResult.Type.BLOCK) {
+            return HostCallCodec.encodeClientClipMiss(out, 0, outCap);
+        }
+        Vec3 loc = hit.getLocation();
+        BlockPos hp = hit.getBlockPos();
+        if (loc == null || hp == null
+            || !Double.isFinite(loc.x) || !Double.isFinite(loc.y) || !Double.isFinite(loc.z)) {
+            out[0] = 0;
+            return 1;
+        }
+        Direction dir = hit.getDirection();
+        int face = dir != null ? dir.get3DDataValue() : HostCallCodec.CLIENT_CLIP_FACE_NONE;
+        return HostCallCodec.encodeClientClipHit(
+            out, 0, outCap,
+            state[3] != 0, hit.isInside(), face,
+            hp.getX(), hp.getY(), hp.getZ(),
+            state[2], loc.x, loc.y, loc.z
+        );
     }
 
     /** Computes the {@code TOOL_CHECK_*} bitmask for an arbitrary {@code stack} and {@code state}. */

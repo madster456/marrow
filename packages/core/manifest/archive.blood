@@ -6,8 +6,9 @@ pub const MARROW_ARCHIVE_MAGIC: str = "MRWPKG01"
 /// Maximum number of ZIP entries permitted inside a `.marrow` package archive.
 pub const MAX_ARCHIVE_ENTRIES: u32 = 4096u32
 
-/// Maximum number of ZIP entries permitted inside an `assets` `.zip` archive.
-pub const MAX_ASSETS_ARCHIVE_ENTRIES: u32 = 32768u32
+/// Maximum number of ZIP entries permitted inside an `assets` `.zip` archive
+/// (every count a ZIP can hold without ZIP64; `65,535` is the ZIP64 marker).
+pub const MAX_ASSETS_ARCHIVE_ENTRIES: u32 = 65534u32
 
 /// Maximum total declared uncompressed size (`64 MiB`) for a `.marrow` archive.
 pub const MAX_ARCHIVE_BYTES: u64 = 67_108_864u64

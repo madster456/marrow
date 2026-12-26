@@ -3499,7 +3499,7 @@ test "assets archive allows up to 256 MiB unpacked with 64 MiB per-entry, 128 Mi
     assert MAX_ASSETS_ARCHIVE_BYTES == 268_435_456u64
     assert MAX_ASSETS_ARCHIVE_PACKED_BYTES == 134_217_728u64
     assert MAX_ASSETS_ENTRY_BYTES == 67_108_864u64
-    assert MAX_ASSETS_ARCHIVE_ENTRIES == 32768u32
+    assert MAX_ASSETS_ARCHIVE_ENTRIES == 65534u32
     assert MAX_ARCHIVE_RATIO == 25u32
 
     // Above 64 MiB (70 MB total, 2 x 35 MB) within exact 25:1 ratio (2 x 1.4 MB packed) passes.

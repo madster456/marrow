@@ -2626,17 +2626,17 @@ priv fn cst_finish_zip(mut out: std.bytes.Bytes, cd: std.bytes.Bytes, count: u16
 
 test "cli_capture_site_zip_limits_match_manifest_assets_caps" {
     assert CS_MAX_ZIP_ENTRIES == manifest.MAX_ASSETS_ARCHIVE_ENTRIES
-    assert CS_MAX_ZIP_ENTRIES == 32768u32
+    assert CS_MAX_ZIP_ENTRIES == 65534u32
     assert CS_MAX_ZIP_UNCOMP == manifest.MAX_ASSETS_ARCHIVE_BYTES
     assert CS_MAX_ZIP_UNCOMP == 268_435_456u64
     // .marrow code archive cap stays separate at 4,096 entries.
     assert manifest.MAX_ARCHIVE_ENTRIES == 4096u32
 
-    // Exact 32,768-entry EOCD passes the entry-count gate (fails only on empty CD);
-    // 32,769 is rejected with TooManyEntries in both launcher and cmd_capture_site.
+    // Exact 65,534-entry EOCD passes the entry-count gate (fails only on empty CD);
+    // 65,535 is the ZIP64 marker and is rejected by both launcher and cmd_capture_site.
     let eocd_ok: std.bytes.Bytes = std.bytes.Bytes.with_capacity(22u64)
     let empty_cd: std.bytes.Bytes = std.bytes.Bytes.new()
-    cst_finish_zip(mut eocd_ok, empty_cd, 32768u16)
+    cst_finish_zip(mut eocd_ok, empty_cd, 65534u16)
     let eocd_ok_v: Vec<u8> = std.bytes.Bytes.into_vec(move eocd_ok)
     match try zip.open_zip(eocd_ok_v.view_of(), CS_MAX_ZIP_ENTRIES, CS_MAX_ZIP_UNCOMP) {
         .Err { error } => assert error == zip.ZipError.BadCentralDir,
@@ -2648,14 +2648,14 @@ test "cli_capture_site_zip_limits_match_manifest_assets_caps" {
     }
 
     let eocd_over: std.bytes.Bytes = std.bytes.Bytes.with_capacity(22u64)
-    cst_finish_zip(mut eocd_over, empty_cd, 32769u16)
+    cst_finish_zip(mut eocd_over, empty_cd, 65535u16)
     let eocd_over_v: Vec<u8> = std.bytes.Bytes.into_vec(move eocd_over)
     match try zip.open_zip(eocd_over_v.view_of(), CS_MAX_ZIP_ENTRIES, CS_MAX_ZIP_UNCOMP) {
-        .Err { error } => assert error == zip.ZipError.TooManyEntries,
+        .Err { error } => assert error == zip.ZipError.Zip64Unsupported,
         .Ok { .. } => assert false,
     }
     match try launcher.list_extractable_natives(eocd_over_v.view_of(), .Windows) {
-        .Err { error } => assert error == zip.ZipError.TooManyEntries,
+        .Err { error } => assert error == zip.ZipError.Zip64Unsupported,
         .Ok { .. } => assert false,
     }
 
@@ -2685,12 +2685,12 @@ test "cli_capture_site_zip_limits_match_manifest_assets_caps" {
         assert site_media_extract_natives(jar_ok, nat_out, .Windows) == .Ok(1u64)
         assert fs_read_text(pjoin_os(nat_out, "sample.dll")) == .Some("MZ")
 
-        // 32,769 entries is refused by site_media_extract_natives.
+        // 65,535 entries is refused by site_media_extract_natives.
         let jar_over: str = pjoin_os(root, "over.jar")
         assert fs_write_bytes(jar_over, eocd_over_v.view_of())
         match site_media_extract_natives(jar_over, nat_out, .Windows) {
             .Ok(_) => assert false,
-            .Err(e) => assert e.contains("too_many_entries"),
+            .Err(e) => assert e.contains("zip64_unsupported"),
         }
 
         // Declared total uncompressed size of 256 MiB + 1 byte is refused by CS_MAX_ZIP_UNCOMP.

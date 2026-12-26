@@ -23,6 +23,8 @@ pub const SANDBOX_EXPORTER_TIMEOUT_MS: u64 = 10_000u64
 /// Maximum combined stdout/stderr bytes retained by `run_cmd_capture_env_timeout` (`1 MiB`).
 pub const SANDBOX_MAX_CAPTURE_BYTES: u64 = 1_048_576u64
 
+/// Files one mod directory may hold: a full `assets` layer next to a full code archive.
+priv const SB_MAX_MOD_FILES: u64 = manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64() + manifest.MAX_ARCHIVE_ENTRIES.to_u64()
 priv const SANDBOX_MAX_SOURCE_BYTES: u64 = 16_777_216u64
 /// Maximum compressed `.marrow` code archive file size (`72 MiB`: `64 MiB` payload + `8 MiB` ZIP header slack).
 priv const SANDBOX_MAX_ARCHIVE_FILE_BYTES: u64 = 75_497_472u64
@@ -1384,7 +1386,7 @@ priv fn sb_walk_build_output_dir(
                     sb_walk_build_output_dir(root_dir, abs_root, rel, depth + 1u32, mut file_count, mut out)
                 } else if st.kind == std.sys.FileKind.File {
                     file_count += 1u64
-                    if file_count > manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64() {
+                    if file_count > SB_MAX_MOD_FILES {
                         sb_push(mut out, "too_many_files", rel, 0u64, "mod directory exceeds maximum sandbox file count")
                         return
                     }
@@ -1471,7 +1473,7 @@ priv fn sb_walk_mod_dir(
                     sb_walk_mod_dir(root_dir, abs_root, rel, depth + 1u32, mut file_count, mut blood_rels, mut rpack_rels, mut out)
                 } else if st.kind == std.sys.FileKind.File {
                     file_count += 1u64
-                    if file_count > manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64() {
+                    if file_count > SB_MAX_MOD_FILES {
                         sb_push(mut out, "too_many_files", rel, 0u64, "mod directory exceeds maximum sandbox file count")
                         return
                     }

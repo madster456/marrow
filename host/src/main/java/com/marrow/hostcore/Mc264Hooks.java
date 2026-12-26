@@ -131,6 +131,7 @@ public final class Mc264Hooks {
     public static final String ABSTRACT_VILLAGER_OFFERS_ACCESS = "com/marrow/mc264/AbstractVillagerOffersAccess";
     public static final String ITEM_DISPLAY_ACCESS = "com/marrow/mc264/ItemDisplayAccess";
     public static final String BLOCK_DISPLAY_ACCESS = "com/marrow/mc264/BlockDisplayAccess";
+    public static final String TEXT_DISPLAY_ACCESS = "com/marrow/mc264/TextDisplayAccess";
     public static final String TRAPDOOR_ACCESS = "com/marrow/mc264/TrapDoorAccess";
     public static final String SERVER_GAME_NET_ACCESS = "com/marrow/mc264/ServerGameNetAccess";
     public static final String HELD_CANVAS = "com/marrow/mc264/Mc264HeldCanvas";
@@ -420,6 +421,7 @@ public final class Mc264Hooks {
     public static final String CLS_MOB_EFFECT_INSTANCE = "net/minecraft/world/effect/MobEffectInstance";
     public static final String CLS_ITEM_DISPLAY = "net/minecraft/world/entity/Display$ItemDisplay";
     public static final String CLS_BLOCK_DISPLAY = "net/minecraft/world/entity/Display$BlockDisplay";
+    public static final String CLS_TEXT_DISPLAY = "net/minecraft/world/entity/Display$TextDisplay";
     public static final String CLS_CREEPER = "net/minecraft/world/entity/monster/Creeper";
     public static final String CLS_NEAREST_ATTACKABLE_TARGET_GOAL =
         "net/minecraft/world/entity/ai/goal/target/NearestAttackableTargetGoal";
@@ -4596,6 +4598,7 @@ public final class Mc264Hooks {
         cli.add(CLS_SECTION_BUFFER_BUILDER);
         cli.add(CLS_EQUIPMENT_LAYER_RENDERER);
         cli.add(CLS_SHADER_MANAGER);
+        cli.add(CLS_TEXT_DISPLAY);
         CLIENT_BASE_TARGETS = Set.copyOf(cli);
 
         java.util.Set<String> cliAgent = new java.util.LinkedHashSet<>(cli);
@@ -4889,6 +4892,16 @@ public final class Mc264Hooks {
                 List.of(),
                 List.of(new ClassFileHooker.MethodInvoker(
                     "getBlockState", "()Lnet/minecraft/world/level/block/state/BlockState;", "marrow$getBlockState")),
+                resolver
+            );
+        }
+        if (!dedicatedServer && CLS_TEXT_DISPLAY.equals(internalName)) {
+            return ClassFileHooker.implementFieldAccessors(
+                classBytes,
+                TEXT_DISPLAY_ACCESS,
+                List.of(),
+                List.of(new ClassFileHooker.MethodInvoker(
+                    "getText", "()Lnet/minecraft/network/chat/Component;", "marrow$getText")),
                 resolver
             );
         }

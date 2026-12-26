@@ -336,6 +336,7 @@ public final class SyncOpRegistryTest {
 
         // 3. Sibling internal opcode namespaces stay collision-free.
         checkUniqueIntPrefix(HostQueryCodec.class, "OP_");
+        check(HostQueryCodec.OP_CLIENT_TEXT == 44, "HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkUniqueIntPrefix(PlayerOpsCodec.class, "SUB_");
         checkUniqueIntPrefix(DebugScreenCodec.class, "OPT_");
 

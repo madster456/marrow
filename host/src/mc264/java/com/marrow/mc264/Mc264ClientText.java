@@ -1,0 +1,371 @@
+package com.marrow.mc264;
+
+import com.marrow.hostcore.HostQueryCodec;
+import com.marrow.hostcore.PlayerOpsCodec;
+import java.io.ByteArrayOutputStream;
+import java.nio.charset.StandardCharsets;
+import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.List;
+import java.util.Objects;
+import java.util.UUID;
+import net.minecraft.client.Minecraft;
+import net.minecraft.client.User;
+import net.minecraft.core.component.DataComponents;
+import net.minecraft.network.chat.Component;
+import net.minecraft.network.chat.FontDescription;
+import net.minecraft.network.chat.Style;
+import net.minecraft.network.chat.TextColor;
+import net.minecraft.util.StringDecomposer;
+import net.minecraft.world.entity.Display;
+import net.minecraft.world.entity.Entity;
+import net.minecraft.world.inventory.AbstractContainerMenu;
+import net.minecraft.world.inventory.Slot;
+import net.minecraft.world.item.ItemStack;
+import net.minecraft.world.item.component.ItemLore;
+
+/**
+ * Client-only {@link HostQueryCodec.Handler} for {@link HostQueryCodec#OP_CLIENT_TEXT} (op 44),
+ * returning styled client text as packed little-endian {@code TextRunSpan} records and signed-in
+ * account name/UUID (never tokens or session credentials).
+ */
+final class Mc264ClientText implements HostQueryCodec.Handler {
+    /** Source IDs matching {@code packages/sdk/client_text.blood}. */
+    static final int SOURCE_MESSAGE = 0;
+    static final int SOURCE_SIDEBAR = 1;
+    static final int SOURCE_TAB_ENTRY = 2;
+    static final int SOURCE_TAB_TEXT = 3;
+    static final int SOURCE_SCREEN_TITLE = 4;
+    static final int SOURCE_MENU_SLOT = 5;
+    static final int SOURCE_INVENTORY_SLOT = 6;
+    static final int SOURCE_ENTITY = 7;
+    static final int SOURCE_ACCOUNT = 8;
+    static final int SOURCE_COUNT = 9;
+
+    static final int REQ_BYTES = HostQueryCodec.CLIENT_TEXT_REQ_BYTES;
+    static final int MAX_BYTES = HostQueryCodec.CLIENT_TEXT_MAX_BYTES;
+    static final int TEXT_RUN_HDR_BYTES = 12;
+    static final int MAX_FONT_BYTES = 0xFFFF;
+    /** Hard cap on visited code points per call so oversized components cannot stall the render thread. */
+    static final int MAX_VISITED_CODEPOINTS = 262_144;
+    /** Matches {@code CLIENT_MESSAGE_RING_CAP} in {@code packages/sdk/services_v2.blood}. */
+    static final int MESSAGE_CAP = 256;
+
+    private static final byte[] EMPTY_BYTES = new byte[0];
+    private static final byte[] NEW_LINE_BYTES = new byte[] { '\n' };
+    static final EncodedRuns EMPTY_ENCODED = new EncodedRuns(0, EMPTY_BYTES);
+
+    /**
+     * Encoded run payload capped to complete, valid-UTF-8 records within {@link #MAX_BYTES}, plus
+     * the full untruncated encoded byte length (up to {@link #MAX_VISITED_CODEPOINTS}).
+     */
+    record EncodedRuns(int totalBytes, byte[] bytes) {}
+
+    private record Message(long seq, Component text) {}
+
+    private final Mc264Adapter adapter;
+    private final Mc264PlayerTab playerTab;
+    private final ArrayDeque<Message> messages = new ArrayDeque<>();
+    private List<Component> sidebar = List.of();
+
+    Mc264ClientText(Mc264Adapter adapter, Mc264PlayerTab playerTab) {
+        this.adapter = adapter;
+        this.playerTab = playerTab;
+    }
+
+    /** Retains the unflattened {@link Component} of the displayed message published as {@code seq}. */
+    synchronized void retainMessage(long seq, Component text) {
+        if (seq == 0L || text == null) {
+            return;
+        }
+        if (messages.size() >= MESSAGE_CAP) {
+            messages.removeFirst();
+        }
+        messages.addLast(new Message(seq, text));
+    }
+
+    /** Retains the unflattened title and entry components matching the published sidebar snapshot. */
+    synchronized void retainSidebar(List<Component> lines) {
+        sidebar = lines != null ? lines : List.of();
+    }
+
+    /** Drops all retained messages and sidebar components (for example on disconnect or uninstall). */
+    synchronized void clearMessages() {
+        messages.clear();
+        sidebar = List.of();
+    }
+
+    synchronized Component message(long seq) {
+        for (Message m : messages) {
+            if (m.seq == seq) {
+                return m.text;
+            }
+        }
+        return null;
+    }
+
+    synchronized Component sidebarLine(long index) {
+        return index >= 0L && index < sidebar.size() ? sidebar.get((int) index) : null;
+    }
+
+    @Override
+    public long handle(int op, byte[] in, byte[] out) {
+        if (op != HostQueryCodec.OP_CLIENT_TEXT
+            || in == null || out == null
+            || in.length != REQ_BYTES || out.length < 4
+            || in[1] != 0 || in[2] != 0 || in[3] != 0) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        int source = in[0] & 0xFF;
+        if (source >= SOURCE_COUNT) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        Minecraft mc = Minecraft.getInstance();
+        if (mc == null || !mc.isSameThread()) {
+            return HostQueryCodec.ERR_NOT_FOUND;
+        }
+        long wantRaw = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 4));
+        int maxCopy = (int) Math.min(Math.min(wantRaw, (long) (out.length - 4)), (long) MAX_BYTES);
+        long index = Integer.toUnsignedLong(Mc264ServerMenu.le32(in, 8))
+            | ((long) Mc264ServerMenu.le32(in, 12) << 32);
+        EncodedRuns encoded = source == SOURCE_ACCOUNT
+            ? encodeAccount(mc.getUser(), index)
+            : encodeRuns(lines(mc, source, index));
+        int n = Math.min(encoded.bytes().length, maxCopy);
+        PlayerOpsCodec.putLe32(out, 0, encoded.totalBytes());
+        if (n > 0) {
+            System.arraycopy(encoded.bytes(), 0, out, 4, n);
+        }
+        return 4L + n;
+    }
+
+    private List<Component> lines(Minecraft mc, int source, long index) {
+        return switch (source) {
+            case SOURCE_MESSAGE -> one(message(index));
+            case SOURCE_SIDEBAR -> one(sidebarLine(index));
+            case SOURCE_TAB_ENTRY -> one(playerTab != null ? playerTab.entryName(index) : null);
+            case SOURCE_TAB_TEXT -> one(playerTab != null ? playerTab.text(index) : null);
+            case SOURCE_SCREEN_TITLE ->
+                one(index == 0L && mc.gui != null && mc.gui.screen() != null ? mc.gui.screen().getTitle() : null);
+            case SOURCE_MENU_SLOT -> stackLines(Mc264Adapter.openClientMenu(mc), index);
+            case SOURCE_INVENTORY_SLOT ->
+                stackLines(mc.player != null ? mc.player.inventoryMenu : null, index);
+            case SOURCE_ENTITY ->
+                one(adapter != null ? entityText(adapter.resolveClientEntityForGlow(index)) : null);
+            default -> List.of();
+        };
+    }
+
+    /**
+     * Encodes strictly the signed-in account name ({@code index == 0}) or dashed profile UUID
+     * ({@code index == 1}) as a single literal unstyled run. Never accesses tokens, xuid,
+     * clientId, or sessionId.
+     */
+    static EncodedRuns encodeAccount(User user, long index) {
+        if (user == null) {
+            return EMPTY_ENCODED;
+        }
+        if (index == 0L) {
+            return encodeLiteral(user.getName());
+        }
+        if (index == 1L) {
+            UUID id = user.getProfileId();
+            return id != null ? encodeLiteral(id.toString()) : EMPTY_ENCODED;
+        }
+        return EMPTY_ENCODED;
+    }
+
+    /** Encodes {@code raw} as one literal unstyled run without interpreting legacy section codes. */
+    static EncodedRuns encodeLiteral(String raw) {
+        if (raw == null || raw.isEmpty()) {
+            return EMPTY_ENCODED;
+        }
+        RunWriter w = new RunWriter(MAX_BYTES);
+        w.writeRun(0, false, 0, EMPTY_BYTES, raw.getBytes(StandardCharsets.UTF_8));
+        return w.finish();
+    }
+
+    static Component entityText(Entity entity) {
+        if (entity == null || entity.isRemoved()) {
+            return null;
+        }
+        if (entity instanceof Display.TextDisplay) {
+            return entity instanceof TextDisplayAccess acc ? acc.marrow$getText() : null;
+        }
+        return entity.getCustomName();
+    }
+
+    static List<Component> stackLines(AbstractContainerMenu menu, long index) {
+        if (menu == null) {
+            return List.of();
+        }
+        if (index == Integer.toUnsignedLong(HostQueryCodec.MENU_SLOT_CARRIED)) {
+            return stackLines(menu.getCarried());
+        }
+        if (index < 0L || index >= menu.slots.size()) {
+            return List.of();
+        }
+        Slot slot = menu.slots.get((int) index);
+        return slot != null ? stackLines(slot.getItem()) : List.of();
+    }
+
+    /** Returns the tooltip-styled hover name and lore lines of {@code stack} with tooltip hooks suppressed. */
+    static List<Component> stackLines(ItemStack stack) {
+        if (stack == null || stack.isEmpty()) {
+            return List.of();
+        }
+        List<Component> lines = new ArrayList<>();
+        lines.add(Mc264TooltipBridge.styledHoverNameSuppressed(stack));
+        ItemLore lore = stack.get(DataComponents.LORE);
+        if (lore != null) {
+            lines.addAll(lore.styledLines());
+        }
+        return lines;
+    }
+
+    private static List<Component> one(Component text) {
+        return text != null ? List.of(text) : List.of();
+    }
+
+    /** Encodes {@code lines} as {@code TextRunSpan} records separated by unstyled {@code \n} runs. */
+    static EncodedRuns encodeRuns(List<Component> lines) {
+        return encodeRuns(lines, MAX_BYTES);
+    }
+
+    static EncodedRuns encodeRuns(List<Component> lines, int maxBytes) {
+        if (lines == null || lines.isEmpty()) {
+            return EMPTY_ENCODED;
+        }
+        RunWriter w = new RunWriter(maxBytes);
+        for (int i = 0; i < lines.size(); i++) {
+            if (i > 0) {
+                w.writeRun(0, false, 0, EMPTY_BYTES, NEW_LINE_BYTES);
+            }
+            w.append(lines.get(i));
+            if (w.visited >= MAX_VISITED_CODEPOINTS) {
+                break;
+            }
+        }
+        return w.finish();
+    }
+
+    /** Returns the largest index {@code <= limit} that does not split a valid UTF-8 code point. */
+    static int utf8FloorBoundary(byte[] utf8, int limit) {
+        if (limit <= 0) {
+            return 0;
+        }
+        if (limit >= utf8.length) {
+            return utf8.length;
+        }
+        int i = limit;
+        while (i > 0 && (utf8[i] & 0xC0) == 0x80) {
+            i--;
+        }
+        return i;
+    }
+
+    static final class RunWriter {
+        private final int maxBytes;
+        private final ByteArrayOutputStream out = new ByteArrayOutputStream();
+        private final StringBuilder text = new StringBuilder();
+        private final byte[] hdr = new byte[TEXT_RUN_HDR_BYTES];
+        private Style style;
+        private int totalBytes;
+        private boolean bufFull;
+        int visited;
+
+        RunWriter(int maxBytes) {
+            this.maxBytes = Math.max(0, maxBytes);
+        }
+
+        void append(Component line) {
+            if (line == null || visited >= MAX_VISITED_CODEPOINTS) {
+                return;
+            }
+            style = Style.EMPTY;
+            StringDecomposer.iterateFormatted(line, Style.EMPTY, (pos, next, codePoint) -> {
+                if (visited >= MAX_VISITED_CODEPOINTS) {
+                    return false;
+                }
+                visited++;
+                if (!sameLook(style, next)) {
+                    flush();
+                    style = next;
+                }
+                text.appendCodePoint(codePoint);
+                return true;
+            });
+            flush();
+        }
+
+        private static boolean sameLook(Style a, Style b) {
+            return Objects.equals(a.getColor(), b.getColor())
+                && flags(a) == flags(b)
+                && a.getFont().equals(b.getFont());
+        }
+
+        private static int flags(Style s) {
+            return (s.isBold() ? HostQueryCodec.TT_STYLE_BOLD : 0)
+                | (s.isItalic() ? HostQueryCodec.TT_STYLE_ITALIC : 0)
+                | (s.isUnderlined() ? HostQueryCodec.TT_STYLE_UNDERLINE : 0)
+                | (s.isStrikethrough() ? HostQueryCodec.TT_STYLE_STRIKETHROUGH : 0)
+                | (s.isObfuscated() ? HostQueryCodec.TT_STYLE_OBFUSCATED : 0);
+        }
+
+        private void flush() {
+            if (text.isEmpty()) {
+                return;
+            }
+            TextColor color = style.getColor();
+            FontDescription desc = style.getFont();
+            byte[] font = desc instanceof FontDescription.Resource res && !FontDescription.DEFAULT.equals(desc)
+                ? res.id().toString().getBytes(StandardCharsets.UTF_8)
+                : EMPTY_BYTES;
+            byte[] body = text.toString().getBytes(StandardCharsets.UTF_8);
+            text.setLength(0);
+            writeRun(color != null ? color.getValue() : 0, color != null, flags(style), font, body);
+        }
+
+        void writeRun(int rgb, boolean hasColor, int styleFlags, byte[] fontRaw, byte[] body) {
+            if (body == null || body.length == 0) {
+                return;
+            }
+            byte[] font = (fontRaw != null && fontRaw.length <= MAX_FONT_BYTES) ? fontRaw : EMPTY_BYTES;
+            long recLen = (long) TEXT_RUN_HDR_BYTES + font.length + body.length;
+            totalBytes = (int) Math.min((long) Integer.MAX_VALUE, (long) totalBytes + recLen);
+            if (bufFull) {
+                return;
+            }
+            int rem = maxBytes - out.size();
+            if (recLen <= rem) {
+                emitRecord(rgb, hasColor, styleFlags, font, body, body.length);
+                return;
+            }
+            int bodyBudget = rem - TEXT_RUN_HDR_BYTES - font.length;
+            if (bodyBudget > 0) {
+                int cut = utf8FloorBoundary(body, bodyBudget);
+                if (cut > 0) {
+                    emitRecord(rgb, hasColor, styleFlags, font, body, cut);
+                }
+            }
+            bufFull = true;
+        }
+
+        private void emitRecord(int rgb, boolean hasColor, int styleFlags, byte[] font, byte[] body, int bodyLen) {
+            PlayerOpsCodec.putLe32(hdr, 0, hasColor ? (rgb & 0x00FF_FFFF) : 0);
+            hdr[4] = (byte) (styleFlags & HostQueryCodec.TT_STYLE_MASK);
+            hdr[5] = (byte) (hasColor ? 1 : 0);
+            Mc264ServerMenu.putLe16(hdr, 6, font.length);
+            PlayerOpsCodec.putLe32(hdr, 8, bodyLen);
+            out.writeBytes(hdr);
+            if (font.length > 0) {
+                out.writeBytes(font);
+            }
+            out.write(body, 0, bodyLen);
+        }
+
+        EncodedRuns finish() {
+            return totalBytes == 0 ? EMPTY_ENCODED : new EncodedRuns(totalBytes, out.toByteArray());
+        }
+    }
+}

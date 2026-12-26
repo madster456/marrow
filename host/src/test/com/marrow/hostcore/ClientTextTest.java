@@ -137,11 +137,93 @@ public final class ClientTextTest {
         )) {
             check(calls.contains(needed), "Mc264Adapter calls " + needed);
         }
+        check(calls.contains("com/marrow/mc264/Mc264ItemComponents.setClientTextHandler"),
+            "Mc264Adapter wires Mc264ItemComponents.setClientTextHandler");
+
+        // Security and zero-reflection bytecode audit for Ui.client_text (Mc264ClientText).
+        Set<String> ctCalls = new HashSet<>();
+        Set<String> ctUserRefs = new HashSet<>();
+        int ctClassCount = 0;
+        try (DirectoryStream<Path> classes = Files.newDirectoryStream(dir, "Mc264ClientText*.class")) {
+            for (Path file : classes) {
+                ctClassCount++;
+                for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(file)).methods()) {
+                    method.code().ifPresent(code -> {
+                        for (CodeElement element : code) {
+                            if (element instanceof InvokeInstruction call) {
+                                String owner = call.owner().asInternalName();
+                                String name = call.name().stringValue();
+                                ctCalls.add(owner + "." + name);
+                                if ("net/minecraft/client/User".equals(owner)) {
+                                    ctUserRefs.add(name);
+                                }
+                            } else if (element instanceof java.lang.classfile.instruction.FieldInstruction fi) {
+                                if ("net/minecraft/client/User".equals(fi.owner().asInternalName())) {
+                                    ctUserRefs.add("field:" + fi.name().stringValue());
+                                }
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        check(ctClassCount >= 2, "Mc264ClientText classes compiled");
+        check(ctUserRefs.equals(Set.of("getName", "getProfileId")),
+            "Mc264ClientText touches strictly User.getName and User.getProfileId, got " + ctUserRefs);
+        for (String forbidden : List.of(
+            "net/minecraft/client/User.getAccessToken",
+            "net/minecraft/client/User.getXuid",
+            "net/minecraft/client/User.getClientId",
+            "net/minecraft/client/User.getSessionId",
+            "net/minecraft/network/chat/Style.getClickEvent",
+            "net/minecraft/network/chat/Style.getHoverEvent",
+            "net/minecraft/network/chat/Style.getInsertion"
+        )) {
+            check(!ctCalls.contains(forbidden), "Mc264ClientText never calls " + forbidden);
+        }
+        for (String call : ctCalls) {
+            check(!call.startsWith("java/lang/reflect/")
+                && !call.startsWith("java/lang/invoke/MethodHandles")
+                && !call.startsWith("java/lang/Class.getDeclared")
+                && !call.equals("java/lang/Class.forName")
+                && !call.equals("java/lang/Class.getMethod")
+                && !call.equals("java/lang/Class.getField"),
+                "Mc264ClientText uses zero reflection: " + call);
+        }
+        check(ctCalls.contains("com/marrow/mc264/TextDisplayAccess.marrow$getText"),
+            "Mc264ClientText reads Display.TextDisplay via TextDisplayAccess.marrow$getText");
+        check(ctCalls.contains("com/marrow/mc264/Mc264TooltipBridge.styledHoverNameSuppressed"),
+            "Mc264ClientText reads item hover names with tooltip hooks suppressed");
+
+        // Mc264TooltipBridge.resolve must guard against active native dispatch so upcalls never poison nameCache.
+        Path tbClass = dir.resolve("Mc264TooltipBridge.class");
+        boolean resolveGuardsDispatch = false;
+        for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(tbClass)).methods()) {
+            if ("resolve".equals(method.methodName().stringValue()) && method.code().isPresent()) {
+                for (CodeElement element : method.code().get()) {
+                    if (element instanceof InvokeInstruction call
+                        && "com/marrow/mc264/Mc264TooltipBridge".equals(call.owner().asInternalName())
+                        && "isRuntimeDispatchActive".equals(call.name().stringValue())) {
+                        resolveGuardsDispatch = true;
+                    }
+                }
+            }
+        }
+        check(resolveGuardsDispatch, "Mc264TooltipBridge.resolve checks isRuntimeDispatchActive");
+    }
+
+    private static void testStyledClientTextConstants() {
+        check(HostQueryCodec.OP_CLIENT_TEXT == 44, "OP_CLIENT_TEXT == 44");
+        check(HostQueryCodec.CLIENT_TEXT_REQ_BYTES == 16, "CLIENT_TEXT_REQ_BYTES == 16");
+        check(HostQueryCodec.CLIENT_TEXT_MAX_BYTES == 65_532, "CLIENT_TEXT_MAX_BYTES == 65532");
+        check(4 + HostQueryCodec.CLIENT_TEXT_MAX_BYTES <= HostQueryCodec.MAX_BUFFER_BYTES,
+            "4 + CLIENT_TEXT_MAX_BYTES fits inside HostQueryCodec.MAX_BUFFER_BYTES");
     }
 
     public static void main(String[] args) throws IOException {
         testChat();
         testClipboard();
+        testStyledClientTextConstants();
         testAdapterCallsTheGame();
         System.out.println("[ClientTextTest] PASS (" + checks + " checks)");
     }

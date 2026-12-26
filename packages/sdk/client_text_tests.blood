@@ -1,0 +1,163 @@
+namespace marrow
+
+test "client_text_run_codec_and_edge_cases" {
+    let runs: Vec<u8> = Vec.new<u8>()
+    // Empty text is skipped.
+    encode_text_run(mut runs, "", .Some(0x112233u32), TOOLTIP_STYLE_BOLD, "example:skip")
+    assert runs.is_empty()
+
+    encode_text_run(mut runs, "Coins: ", .None, 0u8, "")
+    encode_text_run(mut runs, "250", .Some(0xFF_FFAA00u32), TOOLTIP_STYLE_BOLD | 0x80u8, "example:icons")
+    encode_text_run(mut runs, "\n", .None, 0u8, "")
+    encode_text_run(mut runs, "Black", .Some(0x000000u32), TOOLTIP_STYLE_MASK, "")
+
+    let src: [u8] = runs.view_of()
+    let .Some((r0, o1)) = decode_text_run_at(src, 0u64) else { assert false; return }
+    assert !r0.has_color && r0.rgb == 0u32 && r0.style_flags == 0u8 && r0.font_len == 0u64
+    assert std.bytes.eq(src[r0.text_off..(r0.text_off + r0.text_len)], "Coins: ")
+
+    let .Some((r1, o2)) = decode_text_run_at(src, o1) else { assert false; return }
+    assert r1.has_color && r1.rgb == 0x00FF_AA00u32 && r1.style_flags == TOOLTIP_STYLE_BOLD
+    assert std.bytes.eq(src[r1.font_off..(r1.font_off + r1.font_len)], "example:icons")
+    assert std.bytes.eq(src[r1.text_off..(r1.text_off + r1.text_len)], "250")
+
+    let .Some((r2, o3)) = decode_text_run_at(src, o2) else { assert false; return }
+    assert !r2.has_color && r2.style_flags == 0u8 && r2.font_len == 0u64
+    assert std.bytes.eq(src[r2.text_off..(r2.text_off + r2.text_len)], "\n")
+
+    let .Some((r3, o4)) = decode_text_run_at(src, o3) else { assert false; return }
+    assert r3.has_color && r3.rgb == 0u32 && r3.style_flags == TOOLTIP_STYLE_MASK
+    assert std.bytes.eq(src[r3.text_off..(r3.text_off + r3.text_len)], "Black")
+    assert o4 == src.len()
+    assert decode_text_run_at(src, o4) is .None
+    assert decode_text_run_at(src, o4 + 1u64) is .None
+
+    // Truncated header and truncated body fail closed.
+    assert decode_text_run_at(src[0u64..11u64], 0u64) is .None
+    assert decode_text_run_at(src[0u64..(o4 - 1u64)], o3) is .None
+
+    // Trailing zero padding (text_len == 0) stops decoding cleanly.
+    let zeros: [u8; 24] = [0u8; 24]
+    assert decode_text_run_at(zeros, 0u64) is .None
+
+    // Invalid has_color, invalid UTF-8 in text/font, and u32/u16 overflow lengths fail closed.
+    let bad: Vec<u8> = Vec.with_capacity<u8>(src.len())
+    for b in src { bad.push(b) }
+    bad[5u64] = 2u8
+    assert decode_text_run_at(bad.view_of(), 0u64) is .None
+    bad[5u64] = 0u8
+    // Non-zero rgb with has_color == 0 decodes as rgb == 0.
+    bad[0u64] = 0xABu8
+    bad[3u64] = 0xFFu8
+    let .Some((r0_masked, _)) = decode_text_run_at(bad.view_of(), 0u64) else { assert false; return }
+    assert !r0_masked.has_color && r0_masked.rgb == 0u32
+    // High byte of rgb is masked when has_color == 1.
+    bad[5u64] = 1u8
+    let .Some((r0_rgb, _)) = decode_text_run_at(bad.view_of(), 0u64) else { assert false; return }
+    assert r0_rgb.has_color && r0_rgb.rgb == 0x0000_00ABu32
+    // Invalid UTF-8 in text.
+    bad[o1 - 1u64] = 0xFFu8
+    assert decode_text_run_at(bad.view_of(), 0u64) is .None
+    // Invalid UTF-8 in font.
+    bad[o1 + TEXT_RUN_HDR_BYTES] = 0x80u8
+    assert decode_text_run_at(bad.view_of(), o1) is .None
+
+    // Huge u16 font_len + u32 text_len cannot overflow u64.
+    let huge: [u8; 16] = [0u8; 16]
+    wire.put_u16_le(mut huge, 6u64, 0xFFFFu16)
+    wire.put_u32_le(mut huge, 8u64, 0xFFFF_FFFFu32)
+    assert decode_text_run_at(huge, 0u64) is .None
+
+    // Oversized font (> 65535 B) is dropped cleanly instead of trapping.
+    let big_font_bytes: Vec<u8> = Vec.filled<u8>(65536u64, 0x61u8)
+    let big_font: str = std.text.from_utf8(big_font_bytes) ?? ""
+    assert big_font.len() == 65536u64
+    let bf_out: Vec<u8> = Vec.new<u8>()
+    encode_text_run(mut bf_out, "ok", .None, 0u8, big_font)
+    let .Some((bf_span, bf_end)) = decode_text_run_at(bf_out.view_of(), 0u64) else { assert false; return }
+    assert bf_span.font_len == 0u64 && bf_span.text_len == 2u64 && bf_end == 14u64
+}
+
+test "client_text_sim_host_caps_bounds_and_account" {
+    let runs: Vec<u8> = Vec.new<u8>()
+    encode_text_run(mut runs, "Alex", .Some(0x55FF55u32), TOOLTIP_STYLE_ITALIC, "")
+    let uuid_runs: Vec<u8> = Vec.new<u8>()
+    encode_text_run(mut uuid_runs, "00000000-0000-0001-0000-000000000002", .None, 0u8, "")
+
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    sim_set_client_text(s, CLIENT_TEXT_SIDEBAR, 1u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_ENTITY, 0x1_0000_0007u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_INVENTORY_SLOT, 36u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_ACCOUNT, 0u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_ACCOUNT, 1u64, uuid_runs.view_of())
+    // Invalid source and out-of-range fixed indices are ignored.
+    sim_set_client_text(s, CLIENT_TEXT_ACCOUNT, 2u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_SCREEN_TITLE, 1u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_TAB_TEXT, 2u64, runs.view_of())
+    sim_set_client_text(s, CLIENT_TEXT_SOURCE_COUNT, 0u64, runs.view_of())
+
+    provide { SimHost(s) } {
+        let out: [u8; 128] = [0u8; 128]
+        let empty: [u8; 0] = []
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 1u64, mut empty) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 1u64, mut out) == runs.len().to_u32()
+        assert std.bytes.eq(out[0u64..runs.len()], runs.view_of())
+        let small: [u8; 4] = [0u8; 4]
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 1u64, mut small) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 2u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_ENTITY, 0x1_0000_0007u64, mut out) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_INVENTORY_SLOT, 36u64, mut out) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 0u64, mut out) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 1u64, mut out) == uuid_runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 2u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_SCREEN_TITLE, 1u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_TAB_TEXT, 2u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_SOURCE_COUNT, 0u64, mut out) == 0u32
+    }
+
+    // Without .WorldRead, sources 6 and 7 are denied while sidebar and account remain readable.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_BIT_UI
+    })
+    provide { SimHost(s) } {
+        let out: [u8; 128] = [0u8; 128]
+        assert Ui.client_text(CLIENT_TEXT_ENTITY, 0x1_0000_0007u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_INVENTORY_SLOT, 36u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 1u64, mut out) == runs.len().to_u32()
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 0u64, mut out) == runs.len().to_u32()
+    }
+
+    // Without .Hud (SVC_BIT_UI), all sources are denied.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_BIT_WORLD_READ
+    })
+    provide { SimHost(s) } {
+        let out: [u8; 128] = [0u8; 128]
+        assert Ui.client_text(CLIENT_TEXT_ACCOUNT, 0u64, mut out) == 0u32
+        assert Ui.client_text(CLIENT_TEXT_ENTITY, 0x1_0000_0007u64, mut out) == 0u32
+    }
+
+    // Clearing removes all entries.
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        st.host_caps_mask = abi_vtable.SVC_ALL_MASK
+    })
+    sim_clear_client_text(s)
+    provide { SimHost(s) } {
+        let out: [u8; 128] = [0u8; 128]
+        assert Ui.client_text(CLIENT_TEXT_SIDEBAR, 1u64, mut out) == 0u32
+    }
+}
+
+test "client_text_copies_at_most_max_bytes" {
+    let long: Vec<u8> = Vec.filled<u8>(CLIENT_TEXT_MAX_BYTES + 8u64, 7u8)
+    let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+    defer std.sync.Shared.release_mutex(move s)
+    sim_set_client_text(s, CLIENT_TEXT_SCREEN_TITLE, 0u64, long.view_of())
+    provide { SimHost(s) } {
+        let out: Vec<u8> = Vec.filled<u8>(long.len(), 0u8)
+        assert Ui.client_text(CLIENT_TEXT_SCREEN_TITLE, 0u64, mut out.view_of_mut()) == long.len().to_u32()
+        assert out[CLIENT_TEXT_MAX_BYTES - 1u64] == 7u8
+        assert out[CLIENT_TEXT_MAX_BYTES] == 0u8
+    }
+}

@@ -47,7 +47,8 @@ public final class Mc264TooltipBridgeTest {
         "com/mojang/logging/LogUtils.class",
         "org/apache/logging/log4j/LogManager.class",
         "org/apache/commons/lang3/StringUtils.class",
-        "com/mojang/authlib/GameProfile.class"
+        "com/mojang/authlib/GameProfile.class",
+        "io/netty/handler/codec/DecoderException.class"
     };
 
     private Mc264TooltipBridgeTest() {}
@@ -63,12 +64,175 @@ public final class Mc264TooltipBridgeTest {
     }
 
     public static void main(String[] args) throws Exception {
+        int pure = PureClientTextChecks.run();
         if (!hasBootstrapRuntimeDeps()) {
-            System.out.println("[Mc264TooltipBridgeTest] SKIPPED: compile-only MARROW_MC264_CP");
+            System.out.println("[Mc264TooltipBridgeTest] PASS (" + pure + " pure checks; bootstrap skipped on compile-only MARROW_MC264_CP)");
             return;
         }
-        int passed = Runner.runAll();
+        int passed = pure + Runner.runAll();
         System.out.println("[Mc264TooltipBridgeTest] PASS (" + passed + " checks)");
+    }
+
+    private record DecodedRun(int rgb, boolean hasColor, int flags, String font, String text) {}
+
+    private static List<DecodedRun> decodeTextRuns(byte[] runs) {
+        ByteBuffer b = ByteBuffer.wrap(runs).order(ByteOrder.LITTLE_ENDIAN);
+        List<DecodedRun> out = new ArrayList<>();
+        while (b.hasRemaining()) {
+            if (b.remaining() < Mc264ClientText.TEXT_RUN_HDR_BYTES) {
+                throw new AssertionError("FAIL: truncated TextRunSpan header, rem=" + b.remaining());
+            }
+            int rgb = b.getInt();
+            int flags = b.get() & 0xFF;
+            int hasColorRaw = b.get() & 0xFF;
+            if (hasColorRaw > 1) {
+                throw new AssertionError("FAIL: invalid hasColor byte " + hasColorRaw);
+            }
+            int fontLen = b.getShort() & 0xFFFF;
+            int textLen = b.getInt();
+            if (textLen <= 0 || fontLen + textLen > b.remaining()) {
+                throw new AssertionError("FAIL: invalid run lengths font=" + fontLen + " text=" + textLen + " rem=" + b.remaining());
+            }
+            byte[] font = new byte[fontLen];
+            byte[] text = new byte[textLen];
+            b.get(font).get(text);
+            out.add(new DecodedRun(rgb, hasColorRaw == 1, flags,
+                new String(font, StandardCharsets.UTF_8), new String(text, StandardCharsets.UTF_8)));
+        }
+        return out;
+    }
+
+    /** Pure {@link Mc264ClientText} checks safe on the 18-JAR compile-only {@code MARROW_MC264_CP}. */
+    private static final class PureClientTextChecks {
+        private static int checks;
+
+        private static void check(boolean cond, String msg) {
+            checks++;
+            if (!cond) {
+                throw new AssertionError("FAIL: " + msg);
+            }
+        }
+
+        private static void checkEq(Object expected, Object actual, String msg) {
+            checks++;
+            if (!Objects.equals(expected, actual)) {
+                throw new AssertionError("FAIL: " + msg + " (expected=" + expected + ", actual=" + actual + ")");
+            }
+        }
+
+        static int run() {
+            // 1. Account info: strictly name (0) and dashed UUID (1), never secrets, literal section signs.
+            java.util.UUID id = new java.util.UUID(1L, 2L);
+            net.minecraft.client.User user = new net.minecraft.client.User(
+                "Alex", id, "secret-access-token-xyz", Optional.of("secret-xuid-999"), Optional.of("secret-cid-888"));
+            Mc264ClientText.EncodedRuns accName = Mc264ClientText.encodeAccount(user, 0L);
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "Alex")), decodeTextRuns(accName.bytes()), "account 0 name");
+            checkEq(accName.bytes().length, accName.totalBytes(), "account 0 total");
+            Mc264ClientText.EncodedRuns accId = Mc264ClientText.encodeAccount(user, 1L);
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "00000000-0000-0001-0000-000000000002")),
+                decodeTextRuns(accId.bytes()), "account 1 dashed UUID");
+            for (long badIdx : new long[] { 2L, 3L, 4L, -1L, Long.MIN_VALUE, Long.MAX_VALUE }) {
+                checkEq(0, Mc264ClientText.encodeAccount(user, badIdx).totalBytes(), "account rejects index " + badIdx);
+            }
+            checkEq(0, Mc264ClientText.encodeAccount(null, 0L).totalBytes(), "null user -> empty");
+            net.minecraft.client.User nullFields = new net.minecraft.client.User(null, null, "tok", Optional.empty(), Optional.empty());
+            checkEq(0, Mc264ClientText.encodeAccount(nullFields, 0L).totalBytes(), "null name -> empty");
+            checkEq(0, Mc264ClientText.encodeAccount(nullFields, 1L).totalBytes(), "null uuid -> empty");
+            net.minecraft.client.User secName = new net.minecraft.client.User("\u00a7cOffline", id, "tok", Optional.empty(), Optional.empty());
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "\u00a7cOffline")),
+                decodeTextRuns(Mc264ClientText.encodeAccount(secName, 0L).bytes()), "account name preserves literal section sign");
+            String raw0 = new String(accName.bytes(), StandardCharsets.ISO_8859_1);
+            String raw1 = new String(accId.bytes(), StandardCharsets.ISO_8859_1);
+            check(!raw0.contains("secret") && !raw1.contains("secret"), "no credential substring in account output");
+
+            // 2. UTF-8 floor boundary across 1-, 2-, 3-, and 4-byte code points.
+            byte[] u = "a\u00e9\uE001\uD83D\uDE00".getBytes(StandardCharsets.UTF_8); // 1 + 2 + 3 + 4 = 10 B
+            checkEq(10, u.length, "utf8 sample len");
+            checkEq(0, Mc264ClientText.utf8FloorBoundary(u, 0), "utf8 floor 0");
+            checkEq(1, Mc264ClientText.utf8FloorBoundary(u, 1), "utf8 floor 1");
+            checkEq(1, Mc264ClientText.utf8FloorBoundary(u, 2), "utf8 floor 2 (mid 2B)");
+            checkEq(3, Mc264ClientText.utf8FloorBoundary(u, 3), "utf8 floor 3");
+            checkEq(3, Mc264ClientText.utf8FloorBoundary(u, 4), "utf8 floor 4 (mid 3B)");
+            checkEq(3, Mc264ClientText.utf8FloorBoundary(u, 5), "utf8 floor 5 (mid 3B)");
+            checkEq(6, Mc264ClientText.utf8FloorBoundary(u, 6), "utf8 floor 6");
+            checkEq(6, Mc264ClientText.utf8FloorBoundary(u, 9), "utf8 floor 9 (mid 4B)");
+            checkEq(10, Mc264ClientText.utf8FloorBoundary(u, 10), "utf8 floor 10");
+
+            // 3. RunWriter: oversized font (> 65535 B) dropped cleanly, UTF-8 & record-boundary truncation.
+            byte[] hugeFont = new byte[65_536];
+            java.util.Arrays.fill(hugeFont, (byte) 'a');
+            Mc264ClientText.RunWriter wf = new Mc264ClientText.RunWriter(128);
+            wf.writeRun(0xFF112233, true, 0xFF, hugeFont, "ok".getBytes(StandardCharsets.UTF_8));
+            Mc264ClientText.EncodedRuns ef = wf.finish();
+            checkEq(14, ef.totalBytes(), "oversized font dropped from total");
+            checkEq(List.of(new DecodedRun(0x112233, true, HostQueryCodec.TT_STYLE_MASK, "", "ok")),
+                decodeTextRuns(ef.bytes()), "oversized font does not wrap u16 and masks rgb/flags");
+
+            // Budget 17 B = 12 B header + 5 B body -> cuts "a\u00e9\uE001" (6 B) cleanly to "a\u00e9" (3 B).
+            Mc264ClientText.RunWriter wt = new Mc264ClientText.RunWriter(17);
+            wt.writeRun(0x55FF55, true, 1, new byte[0], u);
+            wt.writeRun(0, false, 0, new byte[0], "tail".getBytes(StandardCharsets.UTF_8));
+            Mc264ClientText.EncodedRuns et = wt.finish();
+            checkEq(22 + 16, et.totalBytes(), "truncated RunWriter keeps full totalBytes");
+            checkEq(15, et.bytes().length, "truncated RunWriter stops on UTF-8 boundary");
+            checkEq(List.of(new DecodedRun(0x55FF55, true, 1, "", "a\u00e9")),
+                decodeTextRuns(et.bytes()), "truncated run remains a valid complete record");
+
+            // Budget 20 B: first run (14 B) fits; second run header (12 B) does not fit in remaining 6 B.
+            Mc264ClientText.RunWriter wr = new Mc264ClientText.RunWriter(20);
+            wr.writeRun(0, false, 0, new byte[0], "hi".getBytes(StandardCharsets.UTF_8));
+            wr.writeRun(0, false, 0, new byte[0], "world".getBytes(StandardCharsets.UTF_8));
+            Mc264ClientText.EncodedRuns er = wr.finish();
+            checkEq(14 + 17, er.totalBytes(), "record-boundary totalBytes");
+            checkEq(14, er.bytes().length, "partial second record omitted");
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "hi")), decodeTextRuns(er.bytes()), "first record intact");
+
+            // 4. Bounded 256-message ring, sidebar retention, disconnect clear, and request validation.
+            Mc264PlayerTab tab = new Mc264PlayerTab();
+            tab.setText(Component.literal("hdr"), Component.literal("ftr"));
+            checkEq("hdr", tab.text(0L).getString(), "tab header");
+            checkEq("ftr", tab.text(1L).getString(), "tab footer");
+            check(tab.text(2L) == null && tab.text(-1L) == null, "tab text invalid kind");
+            check(tab.entryName(0L) == null && tab.entryName(-1L) == null, "tab entry empty");
+            tab.clear();
+            check(tab.text(0L) == null && tab.text(1L) == null, "tab clear drops header/footer");
+
+            Mc264ClientText ct = new Mc264ClientText(null, tab);
+            ct.retainMessage(0L, Component.literal("ignored"));
+            ct.retainMessage(1L, null);
+            check(ct.message(0L) == null && ct.message(1L) == null, "seq 0 and null text ignored");
+            for (long seq = 1L; seq <= Mc264ClientText.MESSAGE_CAP + 1L; seq++) {
+                ct.retainMessage(seq, Component.literal("m" + seq));
+            }
+            check(ct.message(1L) == null, "oldest message evicted past 256");
+            checkEq("m2", ct.message(2L).getString(), "seq 2 retained");
+            checkEq("m257", ct.message(257L).getString(), "seq 257 retained");
+            ct.retainSidebar(List.of(Component.literal("Title"), Component.literal("Line1")));
+            checkEq("Title", ct.sidebarLine(0L).getString(), "sidebar 0");
+            checkEq("Line1", ct.sidebarLine(1L).getString(), "sidebar 1");
+            check(ct.sidebarLine(2L) == null && ct.sidebarLine(-1L) == null, "sidebar bounds");
+            ct.clearMessages();
+            check(ct.message(257L) == null && ct.sidebarLine(0L) == null, "clearMessages drops ring and sidebar");
+
+            byte[] req = new byte[Mc264ClientText.REQ_BYTES];
+            byte[] out = new byte[64];
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(999, req, out), "reject wrong op");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, null, out), "reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, null), "reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, new byte[15], out), "reject short in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, new byte[3]), "reject short out");
+            for (int r = 1; r <= 3; r++) {
+                byte[] bad = new byte[Mc264ClientText.REQ_BYTES];
+                bad[r] = 1;
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, bad, out), "reject reserved " + r);
+            }
+            req[0] = (byte) Mc264ClientText.SOURCE_COUNT;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 9");
+            req[0] = (byte) 0xFF;
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(HostQueryCodec.OP_CLIENT_TEXT, req, out), "reject source 255");
+            checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
+            return checks;
+        }
     }
 
     private static final class Runner {
@@ -331,7 +495,128 @@ public final class Mc264TooltipBridgeTest {
             // restores depth/flags on throw, and blocks recursive Ui.tooltip_show_item loops.
             runPostGuiShowItemChecks(tmp.resolve("post-gui"), regs, resolver);
 
+            // 8. Issue #1179: Ui.client_text styled run encoding, truncation, and item/menu reads.
+            runStyledClientTextChecks();
+
             return checks;
+        }
+
+        private static void runStyledClientTextChecks() {
+            Style icons = Style.EMPTY.withFont(
+                new net.minecraft.network.chat.FontDescription.Resource(Identifier.parse("example:icons")));
+            Style defFont = Style.EMPTY.withFont(net.minecraft.network.chat.FontDescription.DEFAULT);
+            Component line = Component.literal("a")
+                .append(Component.literal("b").withStyle(net.minecraft.ChatFormatting.GOLD, net.minecraft.ChatFormatting.BOLD))
+                .append(Component.literal("c").withStyle(s -> s
+                    .withColor(0x000000)
+                    .withItalic(true)
+                    .withUnderlined(true)
+                    .withStrikethrough(true)
+                    .withObfuscated(true)))
+                .append(Component.literal("\uE001").withStyle(icons))
+                .append(Component.literal("d").withStyle(defFont));
+            Mc264ClientText.EncodedRuns enc = Mc264ClientText.encodeRuns(List.of(line));
+            checkEq(enc.bytes().length, enc.totalBytes(), "ct: exact total for styled line");
+            checkEq(List.of(
+                new DecodedRun(0, false, 0, "", "a"),
+                new DecodedRun(0xFFAA00, true, HostQueryCodec.TT_STYLE_BOLD, "", "b"),
+                new DecodedRun(0x000000, true,
+                    HostQueryCodec.TT_STYLE_ITALIC | HostQueryCodec.TT_STYLE_UNDERLINE
+                        | HostQueryCodec.TT_STYLE_STRIKETHROUGH | HostQueryCodec.TT_STYLE_OBFUSCATED,
+                    "", "c"),
+                new DecodedRun(0, false, 0, "example:icons", "\uE001"),
+                new DecodedRun(0, false, 0, "", "d")
+            ), decodeTextRuns(enc.bytes()), "ct: colors, black, all 5 flags, custom and default fonts");
+
+            // Legacy section codes and unstyled newline run separating lines.
+            Mc264ClientText.EncodedRuns legacy = Mc264ClientText.encodeRuns(List.of(
+                Component.literal("x\u00a7ay\u00a7oz\u00a7rw"),
+                Component.literal("next")
+            ));
+            checkEq(List.of(
+                new DecodedRun(0, false, 0, "", "x"),
+                new DecodedRun(0x55FF55, true, 0, "", "y"),
+                new DecodedRun(0x55FF55, true, HostQueryCodec.TT_STYLE_ITALIC, "", "z"),
+                new DecodedRun(0, false, 0, "", "w"),
+                new DecodedRun(0, false, 0, "", "\n"),
+                new DecodedRun(0, false, 0, "", "next")
+            ), decodeTextRuns(legacy.bytes()), "ct: legacy section codes and newline separator");
+
+            // Translations resolve; click, hover, and insertion are omitted and coalesced.
+            Component stripped = Component.literal("one")
+                .append(Component.literal("Two").withStyle(s -> s
+                    .withInsertion("SECRET_INSERT")
+                    .withClickEvent(new net.minecraft.network.chat.ClickEvent.RunCommand("/op SECRET_CMD"))
+                    .withHoverEvent(new net.minecraft.network.chat.HoverEvent.ShowText(Component.literal("SECRET_HOVER")))));
+            Mc264ClientText.EncodedRuns strippedEnc = Mc264ClientText.encodeRuns(List.of(stripped));
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "oneTwo")),
+                decodeTextRuns(strippedEnc.bytes()), "ct: click/hover/insertion omitted and merged");
+            String strippedRaw = new String(strippedEnc.bytes(), StandardCharsets.ISO_8859_1);
+            check(!strippedRaw.contains("SECRET_"), "ct: zero click/hover/insertion bytes leaked");
+
+            Mc264ClientText.EncodedRuns tr = Mc264ClientText.encodeRuns(List.of(
+                Component.translatableWithFallback("marrow.test.missing_key", "Hello %s", "World")
+            ));
+            checkEq(List.of(new DecodedRun(0, false, 0, "", "Hello World")),
+                decodeTextRuns(tr.bytes()), "ct: translatable fallback resolved");
+            checkEq(0, Mc264ClientText.encodeRuns(List.of(Component.empty())).totalBytes(), "ct: empty component -> 0");
+
+            // > CLIENT_TEXT_MAX_BYTES with 3-byte UTF-8 chars truncates cleanly without splitting UTF-8 or records.
+            String bigGlyphs = "\uE001".repeat(25_000); // 75,000 UTF-8 bytes
+            Mc264ClientText.EncodedRuns big = Mc264ClientText.encodeRuns(List.of(Component.literal(bigGlyphs)));
+            checkEq(12 + 75_000, big.totalBytes(), "ct: big totalBytes reports full encoded length");
+            check(big.bytes().length <= Mc264ClientText.MAX_BYTES, "ct: big bytes capped at CLIENT_TEXT_MAX_BYTES");
+            List<DecodedRun> bigRuns = decodeTextRuns(big.bytes());
+            checkEq(1, bigRuns.size(), "ct: big truncated to 1 valid complete run");
+            int expectedChars = (Mc264ClientText.MAX_BYTES - 12) / 3;
+            checkEq(expectedChars, bigRuns.getFirst().text().length(), "ct: big keeps exact whole 3-byte glyphs");
+            check(bigRuns.getFirst().text().indexOf('\uFFFD') < 0, "ct: no replacement char on truncation");
+
+            // ItemStack name + lore + menu slot + MENU_SLOT_CARRIED.
+            check(Mc264ClientText.stackLines(ItemStack.EMPTY).isEmpty(), "ct: empty stack -> empty");
+            ItemStack sword = new ItemStack(Items.DIAMOND_SWORD);
+            sword.set(DataComponents.CUSTOM_NAME, Component.literal("Blade").withStyle(net.minecraft.ChatFormatting.AQUA));
+            sword.set(DataComponents.LORE, new net.minecraft.world.item.component.ItemLore(List.of(
+                Component.literal("Sharp")
+            )));
+            List<Component> swordLines = Mc264ClientText.stackLines(sword);
+            checkEq(2, swordLines.size(), "ct: sword name + 1 lore line");
+            List<DecodedRun> swordRuns = decodeTextRuns(Mc264ClientText.encodeRuns(swordLines).bytes());
+            checkEq(new DecodedRun(0x55FFFF, true, HostQueryCodec.TT_STYLE_ITALIC, "", "Blade"),
+                swordRuns.get(0), "ct: custom name styled aqua + italic");
+            checkEq(new DecodedRun(0, false, 0, "", "\n"), swordRuns.get(1), "ct: newline between name and lore");
+            checkEq(new DecodedRun(0xAA00AA, true, HostQueryCodec.TT_STYLE_ITALIC, "", "Sharp"),
+                swordRuns.get(2), "ct: lore uses vanilla dark_purple + italic");
+
+            SimpleContainer inv = new SimpleContainer(2);
+            inv.setItem(0, sword);
+            net.minecraft.world.inventory.AbstractContainerMenu menu =
+                new net.minecraft.world.inventory.AbstractContainerMenu(null, 1) {
+                    {
+                        addSlot(new Slot(inv, 0, 0, 0, Slot.Section.INVENTORY));
+                        addSlot(new Slot(inv, 1, 18, 0, Slot.Section.INVENTORY));
+                    }
+                    @Override
+                    public ItemStack quickMoveStack(net.minecraft.world.entity.player.Player p, int idx) {
+                        return ItemStack.EMPTY;
+                    }
+                    @Override
+                    public boolean stillValid(net.minecraft.world.entity.player.Player p) {
+                        return true;
+                    }
+                };
+            ItemStack carried = new ItemStack(Items.APPLE);
+            carried.set(DataComponents.CUSTOM_NAME, Component.literal("Carried"));
+            menu.setCarried(carried);
+            checkEq(2, Mc264ClientText.stackLines(menu, 0L).size(), "ct: menu slot 0");
+            check(Mc264ClientText.stackLines(menu, 1L).isEmpty(), "ct: menu empty slot 1");
+            check(Mc264ClientText.stackLines(menu, 2L).isEmpty(), "ct: menu oob slot 2");
+            check(Mc264ClientText.stackLines(menu, -1L).isEmpty(), "ct: menu negative slot");
+            checkEq("Carried", Mc264ClientText.stackLines(menu, Integer.toUnsignedLong(HostQueryCodec.MENU_SLOT_CARRIED))
+                .getFirst().getString(), "ct: MENU_SLOT_CARRIED");
+            check(Mc264ClientText.stackLines((net.minecraft.world.inventory.AbstractContainerMenu) null, 0L).isEmpty(),
+                "ct: null menu");
+            check(Mc264ClientText.entityText(null) == null, "ct: null entity -> null");
         }
 
         private static void runPostGuiShowItemChecks(

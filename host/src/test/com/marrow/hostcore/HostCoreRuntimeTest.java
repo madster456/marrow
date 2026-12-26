@@ -17116,7 +17116,11 @@ public final class HostCoreRuntimeTest {
         check(VersionPolicy.checkClotCompat("prev-771.clot",
             new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x88E4C3761C268E18L, 0L, 5141, "0.3.14"),
             HostAbi.MC_26_4_1, true).ok(), "i1170: prior 771-op SDK_SCHEMA_HASH stays compatible");
-        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 154, "i1170: at least 154 compatible ABI v4 hashes");
+        check(VersionPolicy.checkClotCompat("prev-772.clot",
+            new VersionPolicy.ClotMeta(HostAbi.MC_26_4_1, 4, 3, 1, 0x093DECEB37881804L, 0L, 5141, "0.3.14"),
+            HostAbi.MC_26_4_1, true).ok(), "i1179: prior 772-op SDK_SCHEMA_HASH stays compatible");
+        check(VersionPolicy.compatibleSdkSchemaHashes().length >= 155, "i1179: at least 155 compatible ABI v4 hashes");
+        checkEq(44, HostQueryCodec.OP_CLIENT_TEXT, "i1179: HostQueryCodec.OP_CLIENT_TEXT == 44");
         checkEq(45, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE, "i1171: SYNC_OP_COPPER_GOLEM_WEATHER_STATE == 45");
         checkEq(46, PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_IS_WAXED, "i1171: SYNC_OP_COPPER_GOLEM_IS_WAXED == 46");
         check(PlayerOpsCodec.isPlayerSyncOp(PlayerOpsCodec.SYNC_OP_COPPER_GOLEM_WEATHER_STATE), "i1171: 45 in playerOps range");

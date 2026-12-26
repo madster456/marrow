@@ -2176,6 +2176,8 @@ pub struct SimState {
     pub hud_bars: Option<HudBarsInfo>
     /// Last `HUD_SUPPRESS_*` bitmask set via `Ui.set_hud_suppress`.
     pub hud_suppress_mask: u32
+    /// Simulated `Ui.client_text` entries.
+    pub client_texts: Vec<SimClientText>
     /// Last clamped vertical HUD inset offsets (`HUD_INSET_*`) set via `Ui.set_hud_inset`.
     pub hud_insets: [i32; 3]
     /// Phase-tagged UI draws recorded while `hud_phase_ctx` is `.Some(...)`.
@@ -2940,6 +2942,7 @@ pub fn SimState.new() -> SimState {
         hud_phase_ctx: .None
         hud_bars: .None
         hud_suppress_mask: 0u32
+        client_texts: Vec.new<SimClientText>()
         hud_insets: [0i32; 3]
         hud_phase_draws: Vec.new<HudPhaseDraw>()
         player_head_draws: Vec.new<PlayerHeadDraw>()

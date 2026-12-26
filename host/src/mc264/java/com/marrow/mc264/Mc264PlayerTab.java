@@ -61,8 +61,9 @@ final class Mc264PlayerTab {
 
     private final Sent list = new Sent(HudBridgeCodec.MHD1_LIST_HEADER_BYTES);
     private final Sent text = new Sent(HudBridgeCodec.MHD1_PLAYER_TAB_TEXT_HEADER_BYTES);
-    private Component header;
-    private Component footer;
+    private volatile Component header;
+    private volatile Component footer;
+    private volatile List<Component> names = List.of();
     private boolean warnedMissingAccess;
 
     void markListDirty() {
@@ -76,6 +77,17 @@ final class Mc264PlayerTab {
         text.dirty = true;
     }
 
+    /** Returns the unflattened display name for the last published tab entry {@code index}, or {@code null}. */
+    Component entryName(long index) {
+        List<Component> cur = names;
+        return index >= 0L && index < cur.size() ? cur.get((int) index) : null;
+    }
+
+    /** Returns the retained header ({@code 0}) or footer ({@code 1}) component, or {@code null}. */
+    Component text(long kind) {
+        return kind == 0L ? header : kind == 1L ? footer : null;
+    }
+
     /** Drops cached header/footer components and forgets published snapshots on disconnect, close, or uninstall. */
     void clear() {
         header = null;
@@ -85,6 +97,7 @@ final class Mc264PlayerTab {
 
     /** Forgets published snapshots after {@link HostCoreRuntime#clearHudMirror()} so active state is resent. */
     void resetSent() {
+        names = List.of();
         list.reset();
         text.reset();
     }
@@ -99,7 +112,11 @@ final class Mc264PlayerTab {
 
     void sync(Minecraft mc, HostCoreRuntime runtime, byte[] buf) {
         if (list.dirty) {
-            list.publish(runtime, buf, HudBridgeCodec.encodePlayerTab(buf, 0, entries(mc, runtime)));
+            List<Component> display = new ArrayList<>();
+            list.publish(runtime, buf, HudBridgeCodec.encodePlayerTab(buf, 0, entries(mc, runtime, display)));
+            if (!list.dirty) {
+                names = display;
+            }
         }
         if (text.dirty) {
             text.publish(runtime, buf, HudBridgeCodec.encodePlayerTabText(
@@ -107,7 +124,7 @@ final class Mc264PlayerTab {
         }
     }
 
-    private List<HudBridgeCodec.PlayerTabEntry> entries(Minecraft mc, HostCoreRuntime runtime) {
+    private List<HudBridgeCodec.PlayerTabEntry> entries(Minecraft mc, HostCoreRuntime runtime, List<Component> display) {
         if (mc == null || mc.player == null || mc.level == null || mc.gui == null || mc.gui.hud == null) {
             return List.of();
         }
@@ -149,11 +166,13 @@ final class Mc264PlayerTab {
             if (id == null) {
                 continue;
             }
+            Component name = overlay.getNameForDisplay(info);
+            display.add(name);
             out.add(new HudBridgeCodec.PlayerTabEntry(
                 id.getMostSignificantBits(),
                 id.getLeastSignificantBits(),
                 info.getLatency(),
-                Mc264Adapter.plainHudText(overlay.getNameForDisplay(info))
+                Mc264Adapter.plainHudText(name)
             ));
         }
         return out;

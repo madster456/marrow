@@ -9583,13 +9583,13 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 265,
-            "expected 265 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 266,
+            "expected 266 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 266,
-            "expected 266 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 267,
+            "expected 267 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 267, "expected 267 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 268, "expected 268 client target classes, got " + clientTargets.size());
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, false, false, false), "base client targets TagLoader");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAG_LOADER, true).stream().anyMatch(hook ->
@@ -9836,6 +9836,8 @@ public final class Mc264HooksTest {
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_ITEM_DISPLAY, false, false, false), "base client targets Display$ItemDisplay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BLOCK_DISPLAY, true), "server targets Display$BlockDisplay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_BLOCK_DISPLAY, false, false, false), "base client targets Display$BlockDisplay");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TEXT_DISPLAY, true), "server does not target Display$TextDisplay");
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TEXT_DISPLAY, false, false, false), "base client targets Display$TextDisplay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PALETTED_CONTAINER, true), "server targets PalettedContainer");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_PALETTED_CONTAINER, false, false, false),
             "base client targets PalettedContainer");
@@ -11659,6 +11661,22 @@ public final class Mc264HooksTest {
                             "dedicated-server 26.4.1 Display$BlockDisplay implements BlockDisplayAccess");
                         check(ClassFileHooker.verify(srvPatched, resolver).isEmpty(),
                             "dedicated-server patched 26.4.1 Display$BlockDisplay passes ClassFile.verify");
+                    } else if (Mc264Hooks.CLS_TEXT_DISPLAY.equals(internal)) {
+                        ClassModel tdModel = ClassFile.of().parse(patched);
+                        check(tdModel.interfaces().stream()
+                                .anyMatch(ie -> Mc264Hooks.TEXT_DISPLAY_ACCESS.equals(ie.asInternalName())),
+                            "patched 26.4.1 Display$TextDisplay implements TextDisplayAccess");
+                        check(tdModel.methods().stream()
+                                .anyMatch(mm -> "marrow$getText".equals(mm.methodName().stringValue())
+                                    && "()Lnet/minecraft/network/chat/Component;".equals(mm.methodType().stringValue())),
+                            "patched 26.4.1 Display$TextDisplay exposes marrow$getText");
+                        check(methodInvokes(patched, "marrow$getText", "()Lnet/minecraft/network/chat/Component;")
+                                .contains(Mc264Hooks.CLS_TEXT_DISPLAY + ".getText"),
+                            "patched 26.4.1 Display$TextDisplay.marrow$getText calls getText");
+                        check(Mc264Hooks.patchClass(internal, patched, false, resolver) == null,
+                            "TextDisplayAccess accessor injection is idempotent");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated-server 26.4.1 Display$TextDisplay is left unpatched");
                     } else if (Mc264Hooks.CLS_FENCE_GATE_BLOCK.equals(internal)) {
                         check(methodInvokes(patched, "neighborChanged",
                                 "(Lnet/minecraft/world/level/block/state/BlockState;Lnet/minecraft/world/level/Level;Lnet/minecraft/core/BlockPos;Lnet/minecraft/world/level/block/Block;Lnet/minecraft/world/level/redstone/Orientation;Z)V")

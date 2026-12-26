@@ -64,6 +64,7 @@ public final class DedicatedServerTest {
         "Mc264BoatsClient",
         "Mc264ClientCommands",
         "Mc264ClientMenuEx",
+        "Mc264ClientText",
         "Mc264EmiMenu",
         "Mc264ClientRecipes",
         "Mc264ClientRegistrySwap",
@@ -318,6 +319,9 @@ public final class DedicatedServerTest {
         }
         if (!serverTargets.contains(Mc264Hooks.CLS_BLOCK_DISPLAY)) {
             throw new AssertionError("Mc264Hooks must target Display$BlockDisplay on dedicated server");
+        }
+        if (serverTargets.contains(Mc264Hooks.CLS_TEXT_DISPLAY)) {
+            throw new AssertionError("Mc264Hooks must not target client-only Display$TextDisplay on dedicated server");
         }
         if (!serverTargets.contains(Mc264Hooks.CLS_SERVER_MAIN)
             || serverTargets.contains(Mc264Hooks.CLS_CLIENT_MAIN)) {

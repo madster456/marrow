@@ -1,0 +1,291 @@
+namespace marrow
+
+// Styled client text (`Ui.client_text`): returns the styled runs behind existing
+// plain-text client reads (messages, sidebar, tab list, screen title), item names
+// and lore, text displays and entity custom names, and signed-in account info.
+//
+// Wire format: packed little-endian records with no outer header, one per run:
+// `rgb: u32, style_flags: u8, has_color: u8, font_len: u16, text_len: u32, font, text`.
+
+/// `Ui.client_text` source: a retained message from `Ui.client_message_next`; `index` is its `seq`.
+pub const CLIENT_TEXT_MESSAGE: u8 = 0u8
+/// `Ui.client_text` source: a scoreboard sidebar line matching `Ui.sidebar_line(index)`.
+pub const CLIENT_TEXT_SIDEBAR: u8 = 1u8
+/// `Ui.client_text` source: a player tab list entry matching `Ui.player_tab_entry(index)`.
+pub const CLIENT_TEXT_TAB_ENTRY: u8 = 2u8
+/// `Ui.client_text` source: player tab list header or footer (`PLAYER_TAB_HEADER` or `PLAYER_TAB_FOOTER`).
+pub const CLIENT_TEXT_TAB_TEXT: u8 = 3u8
+/// `Ui.client_text` source: title of the open screen (`index` must be `0`).
+pub const CLIENT_TEXT_SCREEN_TITLE: u8 = 4u8
+/// `Ui.client_text` source: tooltip-styled name and lore lines of slot `index` in the open
+/// container menu, or the cursor-carried stack (`MENU_SLOT_CARRIED`).
+pub const CLIENT_TEXT_MENU_SLOT: u8 = 5u8
+/// `Ui.client_text` source: tooltip-styled name and lore lines of slot `index` in the local
+/// player's inventory menu, even while closed (`0` crafting result, `1..=4` crafting grid,
+/// `5..=8` armor, `9..=44` inventory, `45` offhand). Also requires `.WorldRead`.
+pub const CLIENT_TEXT_INVENTORY_SLOT: u8 = 6u8
+/// `Ui.client_text` source: `Display.TextDisplay` text, or another entity's custom name.
+/// `index` is the client entity's `ai.EntityId.bits`. Also requires `.WorldRead`.
+pub const CLIENT_TEXT_ENTITY: u8 = 7u8
+/// `Ui.client_text` source: signed-in account info, also available outside a world.
+/// `index` `0` is the account name and `1` is the dashed profile UUID; never exposes tokens.
+pub const CLIENT_TEXT_ACCOUNT: u8 = 8u8
+/// Number of defined `CLIENT_TEXT_*` sources.
+pub const CLIENT_TEXT_SOURCE_COUNT: u8 = 9u8
+
+/// Largest `out` prefix that one `Ui.client_text` call copies (`64 KiB - 4`).
+pub const CLIENT_TEXT_MAX_BYTES: u64 = 65532u64
+/// Fixed header byte size before the font and text bytes of one encoded text run.
+pub const TEXT_RUN_HDR_BYTES: u64 = 12u64
+/// `Ui.client_text` request byte size: `source: u8, zero: [u8; 3], want: u32, index: u64`.
+pub const CLIENT_TEXT_REQ_BYTES: u64 = 16u64
+
+/// Returns `true` when `Ui.client_text` also requires `.WorldRead` for `source`.
+@budget(max_heap_allocs: 0)
+pub fn client_text_needs_world_read(source: u8) -> bool {
+    source == CLIENT_TEXT_INVENTORY_SLOT || source == CLIENT_TEXT_ENTITY
+}
+
+@budget(max_heap_allocs: 0)
+priv fn client_text_index_valid(source: u8, index: u64) -> bool {
+    if source >= CLIENT_TEXT_SOURCE_COUNT {
+        return false
+    }
+    if source == CLIENT_TEXT_TAB_TEXT {
+        return index <= PLAYER_TAB_FOOTER.to_u64()
+    }
+    if source == CLIENT_TEXT_SCREEN_TITLE {
+        return index == 0u64
+    }
+    if source == CLIENT_TEXT_ACCOUNT {
+        return index <= 1u64
+    }
+    true
+}
+
+/// Zero-copy view of one style run inside a `Ui.client_text` buffer.
+@derive(Copy, Eq)
+pub struct TextRunSpan {
+    /// `0x00RRGGBB` text color, or `0` when `has_color` is `false`.
+    pub rgb: u32
+    /// Whether the run specifies an explicit color instead of inheriting the draw default.
+    pub has_color: bool
+    /// Bitmask of `TOOLTIP_STYLE_BOLD` through `TOOLTIP_STYLE_OBFUSCATED`.
+    pub style_flags: u8
+    /// Byte offset of the UTF-8 font ID inside the buffer.
+    pub font_off: u64
+    /// Byte length of the UTF-8 font ID (`0` for `minecraft:default`).
+    pub font_len: u64
+    /// Byte offset of the UTF-8 run text inside the buffer.
+    pub text_off: u64
+    /// Byte length of the UTF-8 run text (always `> 0`). An unstyled `\n` run separates lines.
+    pub text_len: u64
+}
+
+/// Decodes the style run starting at `off` (initially `0`) and returns `(span, next_off)`.
+///
+/// Returns `.None` at the end of `src`, at trailing zero padding (`text_len == 0`), when
+/// `has_color` is outside `0..=1`, or when the record is truncated or contains invalid UTF-8.
+@budget(max_heap_allocs: 0)
+pub fn decode_text_run_at(src: [u8], off: u64) -> Option<(TextRunSpan, u64)> {
+    if off > src.len() || src.len() - off < TEXT_RUN_HDR_BYTES {
+        return .None
+    }
+    let has_color_raw: u8 = src[off + 5u64]
+    if has_color_raw > 1u8 {
+        return .None
+    }
+    let font_len: u64 = wire.get_u16_le(src, off + 6u64).to_u64()
+    let text_len: u64 = wire.get_u32_le(src, off + 8u64).to_u64()
+    if text_len == 0u64 {
+        return .None
+    }
+    let font_off: u64 = off + TEXT_RUN_HDR_BYTES
+    if font_len + text_len > src.len() - font_off {
+        return .None
+    }
+    let text_off: u64 = font_off + font_len
+    let end: u64 = text_off + text_len
+    if !std.bytes.is_valid_utf8(src[font_off..text_off]) || !std.bytes.is_valid_utf8(src[text_off..end]) {
+        return .None
+    }
+    let has_color: bool = has_color_raw == 1u8
+    let rgb: u32 = if has_color { wire.get_u32_le(src, off) & 0x00FF_FFFFu32 } else { 0u32 }
+    .Some((TextRunSpan {
+        rgb,
+        has_color,
+        style_flags: src[off + 4u64] & TOOLTIP_STYLE_MASK,
+        font_off,
+        font_len,
+        text_off,
+        text_len,
+    }, end))
+}
+
+/// Appends one encoded style run to `out`, for example to seed `sim_set_client_text` in tests.
+///
+/// Empty `text` (or `text` longer than `u32.MAX`) is skipped. A `font` longer than `65535` bytes
+/// is omitted as empty so the `u16` length field never overflows.
+pub fn encode_text_run(mut out: Vec<u8>, text: str, rgb: Option<u32>, style_flags: u8, font: str) {
+    let tb: [u8] = text
+    if tb.is_empty() || tb.len() > 0xFFFF_FFFFu64 {
+        return
+    }
+    let fb_raw: [u8] = font
+    let fb: [u8] = if fb_raw.len() <= 0xFFFFu64 { fb_raw } else { "" }
+    let hdr: [u8; 12] = [0u8; 12]
+    if rgb is .Some(c) {
+        wire.put_u32_le(mut hdr, 0u64, c & 0x00FF_FFFFu32)
+        hdr[5u64] = 1u8
+    }
+    hdr[4u64] = style_flags & TOOLTIP_STYLE_MASK
+    wire.put_u16_le(mut hdr, 6u64, fb.len().to_u16())
+    wire.put_u32_le(mut hdr, 8u64, tb.len().to_u32())
+    for b in hdr { out.push(b) }
+    for b in fb { out.push(b) }
+    for b in tb { out.push(b) }
+}
+
+/// One simulated `Ui.client_text` entry stored in `SimState`.
+pub struct SimClientText {
+    /// `CLIENT_TEXT_*` source.
+    pub source: u8
+    /// Index within `source`.
+    pub index: u64
+    /// Packed `TextRunSpan` wire bytes.
+    pub runs: Vec<u8>
+}
+
+/// Sets the encoded runs returned by `Ui.client_text(source, index, ..)` on a locked `SimState`.
+/// Empty `runs` read as absent; invalid sources or fixed-range indices are ignored.
+pub fn sim_set_client_text_locked(mut st: SimState, source: u8, index: u64, runs: [u8]) {
+    if !client_text_index_valid(source, index) {
+        return
+    }
+    let copy: Vec<u8> = Vec.with_capacity<u8>(runs.len())
+    for b in runs { copy.push(b) }
+    let i: u64 = 0u64
+    while i < st.client_texts.len() {
+        if st.client_texts[i].source == source && st.client_texts[i].index == index {
+            st.client_texts[i].runs = move copy
+            return
+        }
+        i += 1u64
+    }
+    st.client_texts.push(SimClientText { source, index, runs: move copy })
+}
+
+/// Sets the encoded runs returned by `Ui.client_text(source, index, ..)` in `SimHost`.
+pub fn sim_set_client_text(s: std.sync.Shared<std.sync.Mutex<SimState>>, source: u8, index: u64, runs: [u8]) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        sim_set_client_text_locked(mut st, source, index, runs)
+    })
+}
+
+/// Clears all simulated `Ui.client_text` entries on a locked `SimState`.
+pub fn sim_clear_client_text_locked(mut st: SimState) {
+    st.client_texts.clear()
+}
+
+/// Clears all simulated `Ui.client_text` entries in `SimHost`.
+pub fn sim_clear_client_text(s: std.sync.Shared<std.sync.Mutex<SimState>>) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        sim_clear_client_text_locked(mut st)
+    })
+}
+
+/// Copies up to `min(out.len(), CLIENT_TEXT_MAX_BYTES)` simulated run bytes for `(source, index)`
+/// into `out` and returns the full stored byte length (`0` when absent or invalid).
+@budget(max_heap_allocs: 0)
+pub fn sim_client_text_read(st: SimState, source: u8, index: u64, mut out: [u8]) -> u32 {
+    if !client_text_index_valid(source, index) {
+        return 0u32
+    }
+    let cap: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
+    let i: u64 = 0u64
+    while i < st.client_texts.len() {
+        if st.client_texts[i].source == source && st.client_texts[i].index == index {
+            let src: [u8] = st.client_texts[i].runs.view_of()
+            let n: u64 = if src.len() < cap { src.len() } else { cap }
+            let _c: u64 = copy_bytes_into(src[0u64..n], mut out)
+            let full: u64 = if src.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { src.len() }
+            return full.to_u32()
+        }
+        i += 1u64
+    }
+    0u32
+}
+
+priv fn sim_client_text_clone_prefix(st: SimState, source: u8, index: u64, cap: u64) -> (u32, Vec<u8>) {
+    if !client_text_index_valid(source, index) {
+        return (0u32, Vec.new<u8>())
+    }
+    let i: u64 = 0u64
+    while i < st.client_texts.len() {
+        if st.client_texts[i].source == source && st.client_texts[i].index == index {
+            let src: [u8] = st.client_texts[i].runs.view_of()
+            let n: u64 = if src.len() < cap { src.len() } else { cap }
+            let tmp: Vec<u8> = Vec.with_capacity<u8>(n)
+            let j: u64 = 0u64
+            while j < n {
+                tmp.push(src[j])
+                j += 1u64
+            }
+            let full: u64 = if src.len() > 0xFFFF_FFFFu64 { 0xFFFF_FFFFu64 } else { src.len() }
+            return (full.to_u32(), move tmp)
+        }
+        i += 1u64
+    }
+    (0u32, Vec.new<u8>())
+}
+
+priv fn bmod_call_client_text(ctx: VtableCallCtx, source: u8, index: u64, mut out: [u8]) -> u32 needs { VtableInvoker } {
+    if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+        return 0u32
+    }
+    if source >= CLIENT_TEXT_SOURCE_COUNT {
+        VtableInvoker.on_error(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, abi_vtable.SVC_ERR_BAD_ARG)
+        return 0u32
+    }
+    let want: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
+    let req: [u8; 16] = [0u8; 16]
+    req[0u64] = source
+    wire.put_u32_le(mut req, 4u64, want.to_u32())
+    wire.put_u64_le(mut req, 8u64, index)
+    if want <= 1020u64 {
+        let resp: [u8; 1024] = [0u8; 1024]
+        let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, req, mut resp[0u64..(4u64 + want)]) else {
+            return 0u32
+        }
+        return bmod_decode_client_text(resp[0u64..n], mut out)
+    }
+    let resp: Vec<u8> = Vec.filled<u8>(4u64 + want, 0u8)
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT, req, mut resp.view_of_mut()) else {
+        return 0u32
+    }
+    bmod_decode_client_text(resp.view_of()[0u64..n], mut out)
+}
+
+@budget(max_heap_allocs: 0)
+priv fn bmod_decode_client_text(resp: [u8], mut out: [u8]) -> u32 {
+    if resp.len() < 4u64 {
+        return 0u32
+    }
+    let payload_len: u64 = resp.len() - 4u64
+    if payload_len > out.len() {
+        return 0u32
+    }
+    let total: u32 = wire.get_u32_le(resp, 0u64)
+    let cap: u64 = if out.len() < CLIENT_TEXT_MAX_BYTES { out.len() } else { CLIENT_TEXT_MAX_BYTES }
+    let want_copy: u64 = if total.to_u64() < cap { total.to_u64() } else { cap }
+    let copied: u64 = if payload_len < want_copy { payload_len } else { want_copy }
+    let _n: u64 = copy_bytes_into(resp[4u64..(4u64 + copied)], mut out)
+    // Zero any trailing gap when the host stopped on a record or UTF-8 boundary before
+    // `CLIENT_TEXT_MAX_BYTES`, so `decode_text_run_at` stops cleanly on reused buffers.
+    let z: u64 = copied
+    while z < want_copy {
+        out[z] = 0u8
+        z += 1u64
+    }
+    total
+}

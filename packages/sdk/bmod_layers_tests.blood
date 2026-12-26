@@ -1069,6 +1069,37 @@ priv fn mock_dispatch(
                 mock_finish(lm, n)
             }
         },
+        0x0587u32 => {
+            if in_bytes.len() != CLIENT_TEXT_REQ_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+            if out.len() < 4u64 { return abi_vtable.SVC_ERR_TOO_SMALL }
+            let src: u8 = in_bytes[0u64]
+            let idx: u64 = wire.get_u64_le(in_bytes, 8u64)
+            if src == CLIENT_TEXT_ENTITY && idx == 99u64 {
+                return abi_vtable.SVC_ERR_DENIED
+            }
+            if src == CLIENT_TEXT_MESSAGE && idx == 7u64 {
+                let runs: Vec<u8> = Vec.new<u8>()
+                encode_text_run(mut runs, "Hi", .Some(0xFFAA00u32), TOOLTIP_STYLE_BOLD, "")
+                wire.put_u32_le(mut out, 0u64, runs.len().to_u32())
+                let fit: u64 = out.len() - 4u64
+                let n: u64 = if runs.len() < fit { runs.len() } else { fit }
+                let _ = copy_bytes_into(runs.view_of()[0u64..n], mut out[4u64..(4u64 + n)])
+                mock_finish(lm, 4u64 + n)
+            } else if src == CLIENT_TEXT_MESSAGE && idx == 8u64 {
+                // Simulate host stopping on a record boundary (14 B written, 40 B total).
+                let runs: Vec<u8> = Vec.new<u8>()
+                encode_text_run(mut runs, "Hi", .None, 0u8, "")
+                wire.put_u32_le(mut out, 0u64, 40u32)
+                let _ = copy_bytes_into(runs.view_of(), mut out[4u64..(4u64 + runs.len())])
+                (4u64 + runs.len()).to_i32()
+            } else if src == CLIENT_TEXT_MESSAGE && idx == 9u64 {
+                // Malformed short reply (< 4 B) fails closed to 0.
+                3i32
+            } else {
+                wire.put_u32_le(mut out, 0u64, 0u32)
+                mock_finish(lm, 4u64)
+            }
+        },
         0x081Fu32 => { out[0u64] = act_reply_id(.Full); mock_finish(lm, 1u64) },
 
         // 8: WorldWrite
@@ -7572,6 +7603,75 @@ test "issue_1170_bmod_trial_spawner_cooldown_ticks_wire_and_gates" {
         }
         provide { marrow.WorldRead = BmodWorldReadLayer(unbound) } {
             assert WorldRead.trial_spawner_cooldown_ticks(0i32, 1i32, 64i32, 0i32) is .None
+        }
+        assert mock_call_count(s) == before_no
+    }
+}
+
+test "issue_1179_bmod_ui_client_text_wire_and_gates" {
+    let s = mock_invoker_new()
+    defer std.sync.Shared.release_mutex(move s)
+    let ctx: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_UI | abi_vtable.SVC_BIT_WORLD_READ)
+    let ctx_no: VtableCallCtx = mock_ctx(abi_vtable.SVC_BIT_WORLD_READ)
+    let unbound: VtableCallCtx = VtableCallCtx {
+        vtable_addr: 0u64,
+        host_ctx: 0u64,
+        mod_slot: 0u32,
+        granted_caps: abi_vtable.SVC_ALL_MASK,
+    }
+    provide { marrow.VtableInvoker = MockVtableInvoker(s) } {
+        provide { marrow.Ui = BmodUiLayer(ctx) } {
+            let out: [u8; 64] = [0xAAu8; 64]
+            let total: u32 = Ui.client_text(CLIENT_TEXT_MESSAGE, 7u64, mut out)
+            assert total == 14u32
+            assert mock_last_op(s) == (abi_vtable.SVC_UI, OP_UI_CLIENT_TEXT)
+            let req: Vec<u8> = mock_last_req(s)
+            assert req.len() == CLIENT_TEXT_REQ_BYTES
+            assert req[0u64] == CLIENT_TEXT_MESSAGE && req[1u64] == 0u8 && req[2u64] == 0u8 && req[3u64] == 0u8
+            assert wire.get_u32_le(req.view_of(), 4u64) == 64u32
+            assert wire.get_u64_le(req.view_of(), 8u64) == 7u64
+            let .Some((sp, end)) = decode_text_run_at(out[0u64..14u64], 0u64) else { assert false; return }
+            assert sp.has_color && sp.rgb == 0x00FF_AA00u32 && sp.style_flags == TOOLTIP_STYLE_BOLD && end == 14u64
+
+            // Heap path (> 1020 B) and clamping of `want` to CLIENT_TEXT_MAX_BYTES.
+            let big: Vec<u8> = Vec.filled<u8>(CLIENT_TEXT_MAX_BYTES + 16u64, 0u8)
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 7u64, mut big.view_of_mut()) == 14u32
+            let req_big: Vec<u8> = mock_last_req(s)
+            assert wire.get_u32_le(req_big.view_of(), 4u64) == CLIENT_TEXT_MAX_BYTES.to_u32()
+
+            // Boundary-truncated reply zeroes stale bytes in `out[copied..want_copy]`.
+            let dirty: [u8; 64] = [0xEEu8; 64]
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 8u64, mut dirty) == 40u32
+            assert dirty[14u64] == 0u8 && dirty[39u64] == 0u8 && dirty[40u64] == 0xEEu8
+            let .Some((_, next)) = decode_text_run_at(dirty[0u64..40u64], 0u64) else { assert false; return }
+            assert next == 14u64
+            assert decode_text_run_at(dirty[0u64..40u64], next) is .None
+
+            // Malformed short reply and absent reply leave output untouched and return 0.
+            let untouched: [u8; 16] = [0x55u8; 16]
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 9u64, mut untouched) == 0u32
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 42u64, mut untouched) == 0u32
+            assert untouched[0u64] == 0x55u8
+
+            // Denied and unknown source report errors and return 0.
+            assert Ui.client_text(CLIENT_TEXT_ENTITY, 99u64, mut out) == 0u32
+            let before_bad: u64 = mock_call_count(s)
+            assert Ui.client_text(CLIENT_TEXT_SOURCE_COUNT, 0u64, mut out) == 0u32
+            assert mock_call_count(s) == before_bad
+        }
+        let errs: Vec<SdkCallFailure> = mock_errors(s)
+        assert errs.len() == 2u64
+        assert errs[0u64].op == OP_UI_CLIENT_TEXT && errs[0u64].code == abi_vtable.SVC_ERR_DENIED
+        assert errs[1u64].op == OP_UI_CLIENT_TEXT && errs[1u64].code == abi_vtable.SVC_ERR_BAD_ARG
+
+        let before_no: u64 = mock_call_count(s)
+        provide { marrow.Ui = BmodUiLayer(ctx_no) } {
+            let out: [u8; 16] = [0u8; 16]
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 7u64, mut out) == 0u32
+        }
+        provide { marrow.Ui = BmodUiLayer(unbound) } {
+            let out: [u8; 16] = [0u8; 16]
+            assert Ui.client_text(CLIENT_TEXT_MESSAGE, 7u64, mut out) == 0u32
         }
         assert mock_call_count(s) == before_no
     }

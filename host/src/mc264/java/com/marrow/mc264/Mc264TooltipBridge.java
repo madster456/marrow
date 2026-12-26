@@ -467,6 +467,24 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         return screenExtractDepth;
     }
 
+    /**
+     * Reads {@link ItemStack#getStyledHoverName()} with {@code HOOK_ITEM_TOOLTIP} suppressed so
+     * synchronous {@link HostQueryCodec} upcalls never re-enter native dispatch or poison
+     * {@link #nameCache} with {@link #NO_NAME_OVERRIDE}.
+     */
+    static Component styledHoverNameSuppressed(ItemStack stack) {
+        Mc264TooltipBridge b = activeInstance;
+        if (b == null) {
+            return stack.getStyledHoverName();
+        }
+        b.suppressHookDepth++;
+        try {
+            return stack.getStyledHoverName();
+        } finally {
+            b.suppressHookDepth--;
+        }
+    }
+
     boolean canDispatchTooltipLines() {
         return screenExtractDepth > 0
             && suppressHookDepth <= 0
@@ -939,7 +957,7 @@ public final class Mc264TooltipBridge implements HostQueryCodec.Handler, Mc264It
         if (cached != null) {
             return cached == NO_NAME_OVERRIDE ? null : cached;
         }
-        if (suppressHookDepth > 0) {
+        if (suppressHookDepth > 0 || isRuntimeDispatchActive()) {
             return null;
         }
         TooltipSession session = new TooltipSession(

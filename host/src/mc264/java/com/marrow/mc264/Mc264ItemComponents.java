@@ -136,6 +136,7 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
     private static volatile DynamicNameResolver activeNameResolver;
     private volatile HostQueryCodec.Handler clientTooltipHandler;
     private volatile HostQueryCodec.Handler clientMenuHandler;
+    private volatile HostQueryCodec.Handler clientTextHandler;
     private final ThreadLocal<StackClickSession> activeStackClick = new ThreadLocal<>();
 
     private final HostCoreRuntime runtime;
@@ -187,6 +188,11 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
     /** Installs or clears the client-only extended menu {@link HostQueryCodec.Handler} (ops 28..31, 37). */
     void setClientMenuHandler(HostQueryCodec.Handler handler) {
         this.clientMenuHandler = handler;
+    }
+
+    /** Installs or clears the client-only styled text {@link HostQueryCodec.Handler} (op 44). */
+    void setClientTextHandler(HostQueryCodec.Handler handler) {
+        this.clientTextHandler = handler;
     }
 
     /** Installs or clears the client-only dynamic {@code Item.getName} resolver. */
@@ -278,6 +284,10 @@ public final class Mc264ItemComponents implements HostQueryCodec.Handler {
                  HostQueryCodec.OP_COMPONENT_INTERN_SNBT_CLIENT,
                  HostQueryCodec.OP_MENU_SELECTABLE_RECIPES -> {
                 HostQueryCodec.Handler h = this.clientMenuHandler;
+                yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
+            }
+            case HostQueryCodec.OP_CLIENT_TEXT -> {
+                HostQueryCodec.Handler h = this.clientTextHandler;
                 yield h != null ? h.handle(op, in, out) : HostQueryCodec.ERR_NOT_FOUND;
             }
             case HostQueryCodec.OP_PLAYER_MENU_INFO,

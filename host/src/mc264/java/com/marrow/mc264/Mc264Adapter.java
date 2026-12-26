@@ -288,6 +288,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private final RenderpearlWorldBridge worldBridge;
     private final Mc264ClientRecipes clientRecipes;
     private final Mc264PlayerTab playerTab;
+    private final Mc264ClientText styledText;
     private final Mc264PackSync packSync;
     private final Mc264PackSyncClient packSyncClient;
     // Lazily constructed on the client so dedicated servers never load Renderpearl classes.
@@ -906,6 +907,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         this.worldBridge = this.runtime.isDedicatedServer() ? null : new RenderpearlWorldBridge();
         this.clientRecipes = this.runtime.isDedicatedServer() ? null : new Mc264ClientRecipes();
         this.playerTab = this.runtime.isDedicatedServer() ? null : new Mc264PlayerTab();
+        this.styledText = this.runtime.isDedicatedServer() ? null : new Mc264ClientText(this, playerTab);
         this.packSync = new Mc264PackSync(this.runtime);
         this.packSyncClient = this.runtime.isDedicatedServer() ? null : new Mc264PackSyncClient(this);
         this.acts = new WorldActs(this.runtime);
@@ -1106,6 +1108,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (!runtime.isDedicatedServer()) {
             itemComponents.setClientMenuHandler(new Mc264ClientMenuEx());
+            itemComponents.setClientTextHandler(styledText);
         }
         runtime.setHostQueryHandler((op, in, out) ->
             (op == com.marrow.hostcore.HostQueryCodec.OP_DATA_LIST_RESOURCES
@@ -1448,6 +1451,10 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         if (playerTab != null) {
             playerTab.clear();
+        }
+        itemComponents.setClientTextHandler(null);
+        if (styledText != null) {
+            styledText.clearMessages();
         }
         watchedRedstone.clear();
         runtime.clearRedstoneMirror();
@@ -8981,7 +8988,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
     }
 
-    private static AbstractContainerMenu openClientMenu(Minecraft mc) {
+    static AbstractContainerMenu openClientMenu(Minecraft mc) {
         if (mc == null || mc.player == null || mc.gui == null) {
             return null;
         }
@@ -9663,7 +9670,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             : com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SYSTEM;
         long sh = (isPlayer && sender != null) ? sender.getMostSignificantBits() : 0L;
         long sl = (isPlayer && sender != null) ? sender.getLeastSignificantBits() : 0L;
-        ad.runtime.recordClientMessage(kind, sh, sl, plainHudText(message.content()));
+        ad.recordClientMessage(kind, sh, sl, message.content());
     }
 
     /** Tail hook on {@code Hud.setOverlayMessage(Component, boolean)}. */
@@ -9672,9 +9679,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || message == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.runtime.recordClientMessage(
-            com.marrow.hostcore.HudBridgeCodec.MSG_KIND_ACTIONBAR, 0L, 0L, plainHudText(message)
-        );
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_ACTIONBAR, 0L, 0L, message);
     }
 
     /** Tail hook on {@code Hud.setTitle(Component)}. */
@@ -9683,9 +9688,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || title == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.runtime.recordClientMessage(
-            com.marrow.hostcore.HudBridgeCodec.MSG_KIND_TITLE, 0L, 0L, plainHudText(title)
-        );
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_TITLE, 0L, 0L, title);
     }
 
     /** Tail hook on {@code Hud.setSubtitle(Component)}. */
@@ -9694,9 +9697,14 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (ad == null || subtitle == null || !ad.runtime.isHudMirrorActive()) {
             return;
         }
-        ad.runtime.recordClientMessage(
-            com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SUBTITLE, 0L, 0L, plainHudText(subtitle)
-        );
+        ad.recordClientMessage(com.marrow.hostcore.HudBridgeCodec.MSG_KIND_SUBTITLE, 0L, 0L, subtitle);
+    }
+
+    private void recordClientMessage(int kind, long senderHi, long senderLo, Component text) {
+        long seq = runtime.recordClientMessage(kind, senderHi, senderLo, plainHudText(text));
+        if (seq != 0L && styledText != null && text != null) {
+            styledText.retainMessage(seq, text);
+        }
     }
 
     /** Tail hook on {@code Hud.onDisconnected()}; runs after delayed chat flush and clears mirrored HUD state. */
@@ -9811,6 +9819,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         if (playerTab != null) {
             playerTab.resetSent();
         }
+        if (styledText != null) {
+            styledText.clearMessages();
+        }
         if (!runtime.isDedicatedServer()) {
             Mc264ScreenText.resetPublished();
         }
@@ -9891,6 +9902,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
                 int len = com.marrow.hostcore.HudBridgeCodec.encodeSidebar(buf, 0, List.of());
                 if (len > 0 && runtime.publishHudMirrorRecord(buf, 0, len)) {
                     lastSidebarNonEmpty = false;
+                    if (styledText != null) {
+                        styledText.retainSidebar(List.of());
+                    }
                     lastSidebarSnapLen = 0;
                     lastSidebarSnapHash = 0L;
                 }
@@ -9906,12 +9920,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         visible.sort(SIDEBAR_SCORE_ORDER);
         int entryCount = Math.min(visible.size(), com.marrow.hostcore.HudBridgeCodec.SIDEBAR_MAX_LINES - 1);
+        ArrayList<Component> styled = new ArrayList<>(1 + entryCount);
+        styled.add(obj.getDisplayName());
         ArrayList<com.marrow.hostcore.HudBridgeCodec.SidebarEntry> lines = new ArrayList<>(1 + entryCount);
         lines.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(obj.getDisplayName()), 0));
         for (int i = 0; i < entryCount; i++) {
             net.minecraft.world.scores.PlayerScoreEntry entry = visible.get(i);
             net.minecraft.world.scores.PlayerTeam team = sb.getPlayersTeam(entry.owner());
             Component formatted = net.minecraft.world.scores.PlayerTeam.formatNameForTeam(team, entry.ownerName());
+            styled.add(formatted);
             lines.add(new com.marrow.hostcore.HudBridgeCodec.SidebarEntry(plainHudText(formatted), entry.value()));
         }
         byte[] buf = ensureHudSnapBuf();
@@ -9921,11 +9938,15 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         }
         long hash = Xxh64.hash(buf, 0, len, 0L);
         if (!lastSidebarNonEmpty || len != lastSidebarSnapLen || hash != lastSidebarSnapHash) {
-            if (runtime.publishHudMirrorRecord(buf, 0, len)) {
-                lastSidebarNonEmpty = true;
-                lastSidebarSnapLen = len;
-                lastSidebarSnapHash = hash;
+            if (!runtime.publishHudMirrorRecord(buf, 0, len)) {
+                return;
             }
+            lastSidebarNonEmpty = true;
+            lastSidebarSnapLen = len;
+            lastSidebarSnapHash = hash;
+        }
+        if (styledText != null) {
+            styledText.retainSidebar(styled);
         }
     }
 

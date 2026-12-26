@@ -1570,6 +1570,18 @@ pub shareable service Ui {
     /// Returns `0` when the server set none, for any other `kind`, while disconnected, or on a dedicated
     /// server. Denied on `.Server` hooks with `SVC_ERR_DENIED`.
     fn player_tab_text(kind: u8, mut text: [u8]) -> u32
+    /// Copies the client text `(source, index)` (`CLIENT_TEXT_*`) into `out` as packed little-endian
+    /// `TextRunSpan` records (color, format flags, font ID, and UTF-8 text, with unstyled `\n` runs
+    /// separating lines) and returns the full encoded byte length even when `out` is smaller (`0` when
+    /// absent). Decode runs with `decode_text_run_at`. Legacy formatting codes become styles,
+    /// translations are resolved, and hover events, click events, and insertions are omitted.
+    ///
+    /// One call copies at most `min(out.len(), CLIENT_TEXT_MAX_BYTES)` bytes, stopping on a complete
+    /// record and UTF-8 boundary when truncated at `CLIENT_TEXT_MAX_BYTES`. `CLIENT_TEXT_INVENTORY_SLOT`
+    /// and `CLIENT_TEXT_ENTITY` also require `.WorldRead`. `CLIENT_TEXT_ACCOUNT` returns only the
+    /// signed-in name (`0`) and dashed UUID (`1`) and works outside a world. Denied on `.Server` hooks
+    /// and dedicated servers with `SVC_ERR_DENIED`; unknown `source` fails with `SVC_ERR_BAD_ARG`.
+    fn client_text(source: u8, index: u64, mut out: [u8]) -> u32
     /// Returns the lazily interned `MCP1` `meta_id` for `slot` of the currently open client container
     /// menu (or `MENU_SLOT_CARRIED` for the cursor-carried stack).
     ///

@@ -325,3 +325,20 @@ test "SimHost scopes gui_screen_id and close_screen by owning mod slot (#937)" {
     }
     sim_close(move s)
 }
+test "open_vanilla_screen_covers_every_child_screen" {
+    for kind in [VANILLA_SCREEN_CONTROLS, VANILLA_SCREEN_LANGUAGE, VANILLA_SCREEN_RESOURCE_PACKS, VANILLA_SCREEN_ADVANCEMENTS] {
+        let s: std.sync.Shared<std.sync.Mutex<SimState>> = sim_new()
+        provide { SimHost(s) } {
+            // A child screen needs the caller's own screen as its parent.
+            assert !Ui.open_vanilla_screen(kind)
+            assert Ui.open_local_screen(20u16)
+            assert !Ui.open_vanilla_screen(VANILLA_SCREEN_COUNT)
+            assert Ui.open_vanilla_screen(kind)
+            assert Ui.is_screen_suspended()
+        }
+        std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+            assert st.screen_meta.opened_vanilla_screens.view_of() == [kind]
+        })
+        std.sync.Shared.release_mutex(move s)
+    }
+}

@@ -707,6 +707,25 @@ public final class Mc264ScreenHooks {
             case ScreenMetaCodec.VANILLA_KEY_BINDS -> new KeyBindsScreen(ms, mc.options);
             case ScreenMetaCodec.VANILLA_CONTROLS ->
                 new net.minecraft.client.gui.screens.options.controls.ControlsScreen(ms, mc.options);
+            case ScreenMetaCodec.VANILLA_LANGUAGE -> new LanguageSelectScreen(ms, mc.options, mc.getLanguageManager());
+            // The same screen and callback as the button in vanilla's OptionsScreen.
+            case ScreenMetaCodec.VANILLA_RESOURCE_PACKS -> new PackSelectionScreen(
+                mc.getResourcePackRepository(),
+                repository -> {
+                    mc.options.updateResourcePacks(repository);
+                    mc.gui.setScreen(ms);
+                },
+                mc.getResourcePackDirectory(),
+                Component.translatable("resourcePack.title"));
+            case ScreenMetaCodec.VANILLA_ADVANCEMENTS -> {
+                var connection = mc.getConnection();
+                if (connection == null) {
+                    ad.runtimeInstance().diagnostics().warn(
+                        "VANILLA_SCREEN_NO_CONNECTION", "The advancements screen needs a world");
+                    yield null;
+                }
+                yield new AdvancementsScreen(connection.getAdvancements(), ms);
+            }
             default -> null;
         };
         if (child != null) {

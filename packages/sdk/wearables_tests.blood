@@ -89,7 +89,7 @@ test "wearables_simhost_roundtrip" {
     provide { SimHost(s) } {
         assert Ui.menu_mount_entity() == .Some(horse)
         assert Ui.open_vanilla_screen(VANILLA_SCREEN_CREATIVE_OR_INVENTORY)
-        assert !Ui.open_vanilla_screen(9u8)
+        assert !Ui.open_vanilla_screen(VANILLA_SCREEN_COUNT)
 
         let w: EntityAttachment = entity_attachment_default()
         w.kind = ATTACH_KIND_WINGS

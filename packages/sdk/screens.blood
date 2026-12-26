@@ -168,8 +168,16 @@ pub const VANILLA_SCREEN_CREATIVE_OR_INVENTORY: u8 = 4u8
 pub const VANILLA_SCREEN_RETURN_PARENT: u8 = 5u8
 /// `Ui.open_vanilla_screen`: vanilla `ControlsScreen` (suspends active `MarrowScreen` as parent).
 pub const VANILLA_SCREEN_CONTROLS: u8 = 6u8
+/// `Ui.open_vanilla_screen`: vanilla `LanguageSelectScreen` (suspends active `MarrowScreen` as parent).
+pub const VANILLA_SCREEN_LANGUAGE: u8 = 7u8
+/// `Ui.open_vanilla_screen`: vanilla resource-pack `PackSelectionScreen` (suspends active `MarrowScreen` as
+/// parent). Closing it applies the selection and reloads resources, like in vanilla's own options.
+pub const VANILLA_SCREEN_RESOURCE_PACKS: u8 = 8u8
+/// `Ui.open_vanilla_screen`: vanilla `AdvancementsScreen` (suspends active `MarrowScreen` as parent). Needs a
+/// world: without a connection the host warns `VANILLA_SCREEN_NO_CONNECTION` and opens nothing.
+pub const VANILLA_SCREEN_ADVANCEMENTS: u8 = 9u8
 /// Number of `VANILLA_SCREEN_*` variants.
-pub const VANILLA_SCREEN_COUNT: u8 = 7u8
+pub const VANILLA_SCREEN_COUNT: u8 = 10u8
 
 /// `Ui.request_cursor`: default arrow cursor.
 pub const CURSOR_DEFAULT: u8 = 0u8

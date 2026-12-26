@@ -1112,3 +1112,43 @@ test "screen_bridge slot unload, reload, and quarantine orphan or pop owned scre
         assert rt_gui_screen_id_for(b_after, 2u32) == 0u32
     }
 }
+test "screen_bridge queues every vanilla child screen for the screen owner only" {
+    provide { sys.SysC, RtC } {
+        let bh: u64 = rt_slot_new_local<HostBridge>(HostBridge.new())
+        let in_addr: u64 = RtC.mrt_alloc_zero(8u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(8u64)
+        defer {
+            let _db: bool = rt_slot_try_drop<HostBridge>(bh)
+            RtC.mrt_free(in_addr)
+            RtC.mrt_free(out_addr)
+        }
+        for kind in [marrow.VANILLA_SCREEN_LANGUAGE, marrow.VANILLA_SCREEN_RESOURCE_PACKS, marrow.VANILLA_SCREEN_ADVANCEMENTS] {
+            if true {
+                let b: HostBridge = HostBridge.new()
+                b.marrow_screen_open = true
+                b.active_screen_id = 9u32
+                b.screen_meta.active_screen_owner = 2u32
+                rt_slot_put<HostBridge>(bh, move b)
+            }
+            assert sbt_open_vanilla(bh, 3u32, in_addr, out_addr, kind) == (1i32, 0u8)
+            assert sbt_open_vanilla(bh, 2u32, in_addr, out_addr, marrow.VANILLA_SCREEN_COUNT) == (1i32, 0u8)
+            assert sbt_open_vanilla(bh, 2u32, in_addr, out_addr, kind) == (1i32, 1u8)
+            let b: HostBridge = rt_slot_take<HostBridge>(bh)
+            assert b.screen_meta.pending_actions.len() == 1u64
+            b.is_server_hook = true
+            rt_slot_put<HostBridge>(bh, move b)
+            assert sbt_open_vanilla(bh, 2u32, in_addr, out_addr, kind) == (abi_vtable.SVC_ERR_DENIED, 0u8)
+            let _old: HostBridge = rt_slot_take<HostBridge>(bh)
+        }
+        rt_slot_put<HostBridge>(bh, HostBridge.new())
+    }
+}
+
+priv fn sbt_open_vanilla(bh: u64, slot: u32, in_addr: u64, out_addr: u64, kind: u8) -> (i32, u8) needs { sys.SysC } {
+    sys.SysC.msys_mem_write(in_addr, [kind])
+    sys.SysC.msys_mem_write(out_addr, [0u8])
+    let rc: i32 = svc_dispatch_with_handles(abi_vtable.SVC_UI, abi_vtable.SVC_BIT_UI, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_UI_OPEN_VANILLA_SCREEN, in_addr, 1u32, out_addr, 1u32, 0u64, bh)
+    let out: [u8; 1] = [0u8; 1]
+    sys.SysC.msys_mem_copy(out_addr, mut out)
+    (rc, out[0u64])
+}

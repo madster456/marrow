@@ -106,6 +106,9 @@ public final class ScreenMetaCodec {
     public static final int VANILLA_CREATIVE_OR_INVENTORY = 4;
     public static final int VANILLA_RETURN_PARENT = 5;
     public static final int VANILLA_CONTROLS = 6;
+    public static final int VANILLA_LANGUAGE = 7;
+    public static final int VANILLA_RESOURCE_PACKS = 8;
+    public static final int VANILLA_ADVANCEMENTS = 9;
 
     public static final int CURSOR_DEFAULT = 0;
     public static final int CURSOR_POINTING_HAND = 1;

@@ -3788,6 +3788,15 @@ public final class HostCoreRuntimeTest {
         setUrl.putInt(u.length).put(u);
         ScreenMetaCodec.ScreenAction act = ScreenMetaCodec.decodeAction(setUrl.array(), setUrl.position());
         check(act != null && act.kind() == ScreenMetaCodec.ACT_CONFIRM_OPEN_URL && act.ownerSlot() == 3, "msa1: url ok");
+        for (int kind : new int[] {ScreenMetaCodec.VANILLA_LANGUAGE, ScreenMetaCodec.VANILLA_RESOURCE_PACKS, ScreenMetaCodec.VANILLA_ADVANCEMENTS}) {
+            ByteBuffer open = ByteBuffer.allocate(16).order(ByteOrder.LITTLE_ENDIAN);
+            open.putInt(ScreenMetaCodec.MSA1_MAGIC).putShort((short) 1).putShort((short) ScreenMetaCodec.ACT_OPEN_VANILLA_SCREEN).putInt(3).putInt(kind);
+            act = ScreenMetaCodec.decodeAction(open.array(), open.position());
+            check(act != null && act.kind() == ScreenMetaCodec.ACT_OPEN_VANILLA_SCREEN && act.byteArg() == kind, "msa1: vanilla screen " + kind);
+        }
+        checkEq(7, ScreenMetaCodec.VANILLA_LANGUAGE, "VANILLA_SCREEN_LANGUAGE");
+        checkEq(8, ScreenMetaCodec.VANILLA_RESOURCE_PACKS, "VANILLA_SCREEN_RESOURCE_PACKS");
+        checkEq(9, ScreenMetaCodec.VANILLA_ADVANCEMENTS, "VANILLA_SCREEN_ADVANCEMENTS");
 
         // Dedicated server never allocates or dispatches HOOK_SCREEN_LIFECYCLE.
         MockBackend srvBe = new MockBackend();

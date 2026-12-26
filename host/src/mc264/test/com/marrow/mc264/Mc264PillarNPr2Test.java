@@ -5,13 +5,65 @@ import com.marrow.hostcore.HostQueryCodec;
 import com.marrow.hostcore.HudPhaseCodec;
 import java.nio.ByteBuffer;
 import java.nio.ByteOrder;
+import com.mojang.realmsclient.RealmsMainScreen;
+import com.mojang.realmsclient.gui.screens.RealmsBrokenWorldScreen;
+import com.mojang.realmsclient.gui.screens.RealmsConfirmScreen;
+import com.mojang.realmsclient.gui.screens.RealmsGenericErrorScreen;
+import com.mojang.realmsclient.gui.screens.RealmsParentalConsentScreen;
+import com.mojang.realmsclient.gui.screens.RealmsPdpScreen;
+import com.mojang.realmsclient.gui.screens.RealmsResetWorldScreen;
+import com.mojang.realmsclient.gui.screens.RealmsTermsScreen;
+import com.mojang.realmsclient.gui.screens.configuration.RealmsPreferredRegionSelectionScreen;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Objects;
 import net.minecraft.client.AttackIndicatorStatus;
 import net.minecraft.client.gui.GuiGraphicsExtractor;
+import net.minecraft.client.gui.components.PopupScreen;
 import net.minecraft.client.gui.contextualbar.ContextualBar;
 import net.minecraft.client.gui.contextualbar.ExperienceBar;
 import net.minecraft.client.gui.contextualbar.LocatorBar;
+import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
+import net.minecraft.client.gui.screens.AlertScreen;
+import net.minecraft.client.gui.screens.BackupConfirmScreen;
+import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.ConfirmLinkScreen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.ConnectScreen;
+import net.minecraft.client.gui.screens.DatapackLoadFailureScreen;
+import net.minecraft.client.gui.screens.DeathScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
+import net.minecraft.client.gui.screens.ErrorScreen;
+import net.minecraft.client.gui.screens.FileFixerAbortedScreen;
+import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.NoticeWithLinkScreen;
+import net.minecraft.client.gui.screens.OutOfMemoryScreen;
+import net.minecraft.client.gui.screens.PauseScreen;
+import net.minecraft.client.gui.screens.PrivacyConfirmLinkScreen;
+import net.minecraft.client.gui.screens.ProgressScreen;
+import net.minecraft.client.gui.screens.RecoverWorldDataScreen;
+import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.TitleScreen;
+import net.minecraft.client.gui.screens.WorldOptionsScreen;
+import net.minecraft.client.gui.screens.dialog.DialogScreen;
+import net.minecraft.client.gui.screens.dialog.WaitingForResponseScreen;
+import net.minecraft.client.gui.screens.inventory.InventoryScreen;
+import net.minecraft.client.gui.screens.multiplayer.CodeOfConductScreen;
+import net.minecraft.client.gui.screens.multiplayer.RestrictionsScreen;
+import net.minecraft.client.gui.screens.multiplayer.SafetyScreen;
+import net.minecraft.client.gui.screens.options.OnlineOptionsScreen;
+import net.minecraft.client.gui.screens.options.UnsupportedGraphicsWarningScreen;
+import net.minecraft.client.gui.screens.reporting.ChatReportScreen;
+import net.minecraft.client.gui.screens.reporting.ChatSelectionScreen;
+import net.minecraft.client.gui.screens.reporting.DiscardReportWarningScreen;
+import net.minecraft.client.gui.screens.reporting.NameReportScreen;
+import net.minecraft.client.gui.screens.reporting.ReportPlayerScreen;
+import net.minecraft.client.gui.screens.reporting.ReportReasonSelectionScreen;
+import net.minecraft.client.gui.screens.reporting.SkinReportScreen;
+import net.minecraft.client.gui.screens.telemetry.TelemetryInfoScreen;
+import net.minecraft.client.gui.screens.worldselection.ConfirmExperimentalFeaturesScreen;
+import net.minecraft.client.gui.screens.worldselection.FileFixerProgressScreen;
+import net.minecraft.client.gui.screens.worldselection.OptimizeWorldScreen;
 
 /**
  * Unit tests for Pillar N PR 2 (GAP-EXP-01..03): {@link Mc264FrameReadback} crop/downsample/flip,
@@ -84,12 +136,90 @@ public final class Mc264PillarNPr2Test {
             | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR;
         checkEq(0, barBits & 0x1FF, "per-bar bits disjoint from bits 0..8");
         checkEq(barBits, HudPhaseCodec.SUPPRESS_VALID_MASK & barBits, "per-bar bits in valid mask");
-        checkEq(0x1FFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0x1FFFF");
-        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 17), "bit 17 not in valid mask");
+        checkEq(1 << 17, HudPhaseCodec.SUPPRESS_SCREEN, "SUPPRESS_SCREEN bit 17");
+        checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_SCREEN,
+            "SUPPRESS_ALL_VANILLA disjoint from SUPPRESS_SCREEN");
+        checkEq(0x3FFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0x3FFFF");
+        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 18), "bit 18 not in valid mask");
 
         // No active adapter: all per-bar suppress checks and HEAD_VETO hooks fail open to vanilla (false).
         check(!Mc264HudPhases.shouldSuppressHealth(), "no adapter: health not suppressed");
         check(!Mc264HudPhases.shouldSuppressTitles(), "no adapter: titles not suppressed");
+        check(!Mc264HudPhases.shouldSuppressScreens(), "no adapter: screens not suppressed");
+        check(!Mc264HudPhases.shouldSuppressOverlay(), "no adapter: overlay not suppressed");
+        check(!Mc264HudPhases.shouldSuppressScreen(null), "no adapter: null screen not suppressed");
+        check(!Mc264HudPhases.blocksHud2dForProtectedScreen(null), "null gui does not block hud2d");
+        check(!Mc264HudPhases.replacesOpenScreen(null, true), "null gui does not replace screen");
+        check(!Mc264HudPhases.isHideableScreen((Screen) null), "null Screen not hideable");
+        check(!Mc264HudPhases.isHideableScreen((Class<?>) null), "null Class not hideable");
+        check(!Mc264HudPhases.isHideableScreen(String.class), "non-Screen Class not hideable");
+        check(!Mc264HudPhases.isAlwaysDrawnPrompt(null), "null Class not prompt");
+        check(!Mc264HudPhases.isAlwaysDrawnPrompt(String.class), "non-Screen Class not prompt");
+
+        // Hideable gameplay/menu/loading screens (#1183).
+        for (Class<?> hideable : List.of(
+            TitleScreen.class, PauseScreen.class, LevelLoadingScreen.class, ConnectScreen.class,
+            ChatScreen.class, DeathScreen.class, InventoryScreen.class
+        )) {
+            check(Mc264HudPhases.isHideableScreen(hideable), hideable.getSimpleName() + " is hideable");
+            check(!Mc264HudPhases.isAlwaysDrawnPrompt(hideable), hideable.getSimpleName() + " is not a prompt");
+            check(Mc264HudPhases.canSuppressOverlay(hideable, false),
+                "overlay hideable over " + hideable.getSimpleName());
+        }
+        check(Mc264HudPhases.canSuppressOverlay(null, false), "overlay hideable with no screen");
+
+        // MarrowScreen is never hidden, still draws via HOOK_HUD_2D, and keeps LoadingOverlay visible
+        // when a built-in 0xFF00..=0xFFFF screen is active.
+        check(!Mc264HudPhases.isHideableScreen(MarrowScreen.class), "MarrowScreen is always drawn");
+        check(!Mc264HudPhases.isAlwaysDrawnPrompt(MarrowScreen.class), "MarrowScreen keeps HOOK_HUD_2D");
+        check(Mc264HudPhases.canSuppressOverlay(MarrowScreen.class, false),
+            "overlay hideable over mod MarrowScreen");
+        check(!Mc264HudPhases.canSuppressOverlay(MarrowScreen.class, true),
+            "overlay stays visible over built-in MarrowScreen");
+
+        // Exempt consent, confirmation, warning, error, disconnect, reporting, privacy, destructive,
+        // Realms, and self-closing screens must stay drawn and block post-GUI HOOK_HUD_2D overlays.
+        List<Class<?>> exemptPrompts = List.of(
+            MarrowPackConsentScreen.class,
+            ConfirmScreen.class, ConfirmLinkScreen.class, PrivacyConfirmLinkScreen.class,
+            BackupConfirmScreen.class, PopupScreen.class, ConfirmExperimentalFeaturesScreen.class,
+            DialogScreen.class, WaitingForResponseScreen.class, AlertScreen.class, NoticeWithLinkScreen.class,
+            SafetyScreen.class, CodeOfConductScreen.class, UnsupportedGraphicsWarningScreen.class,
+            RestrictionsScreen.class, TelemetryInfoScreen.class, OnlineOptionsScreen.class,
+            AccessibilityOnboardingScreen.class,
+            ChatReportScreen.class, NameReportScreen.class, SkinReportScreen.class,
+            ReportPlayerScreen.class, ReportReasonSelectionScreen.class, ChatSelectionScreen.class,
+            DiscardReportWarningScreen.class,
+            ErrorScreen.class, OutOfMemoryScreen.class, DisconnectedScreen.class,
+            DatapackLoadFailureScreen.class, RecoverWorldDataScreen.class,
+            FileFixerAbortedScreen.class, FileFixerProgressScreen.class,
+            OptimizeWorldScreen.class, WorldOptionsScreen.class,
+            RealmsMainScreen.class, RealmsConfirmScreen.class, RealmsTermsScreen.class,
+            RealmsParentalConsentScreen.class, RealmsGenericErrorScreen.class,
+            RealmsBrokenWorldScreen.class, RealmsResetWorldScreen.class, RealmsPdpScreen.class,
+            RealmsPreferredRegionSelectionScreen.class,
+            ProgressScreen.class
+        );
+        for (Class<?> prompt : exemptPrompts) {
+            check(!Mc264HudPhases.isHideableScreen(prompt), prompt.getSimpleName() + " is always drawn");
+            check(Mc264HudPhases.isAlwaysDrawnPrompt(prompt), prompt.getSimpleName() + " blocks HOOK_HUD_2D");
+            check(!Mc264HudPhases.canSuppressOverlay(prompt, false),
+                "overlay stays visible over " + prompt.getSimpleName());
+        }
+        // Package-private nested confirmation screens (loaded without running <clinit>).
+        for (String nestedName : List.of(
+            "net.minecraft.client.gui.screens.worldselection.ConfirmExperimentalFeaturesScreen$DetailsScreen",
+            "net.minecraft.client.multiplayer.ClientCommonPacketListenerImpl$PackConfirmScreen",
+            "net.minecraft.client.gui.screens.DeathScreen$TitleConfirmScreen"
+        )) {
+            try {
+                Class<?> nested = Class.forName(nestedName, false, Mc264PillarNPr2Test.class.getClassLoader());
+                check(!Mc264HudPhases.isHideableScreen(nested), nestedName + " is always drawn");
+                check(Mc264HudPhases.isAlwaysDrawnPrompt(nested), nestedName + " blocks HOOK_HUD_2D");
+            } catch (ClassNotFoundException ex) {
+                throw new AssertionError("Missing expected 26.4.1 screen class: " + nestedName, ex);
+            }
+        }
         check(!Mc264HudPhases.shouldSuppressArmor(), "no adapter: armor not suppressed");
         check(!Mc264HudPhases.shouldSuppressFood(), "no adapter: food not suppressed");
         check(!Mc264HudPhases.shouldSuppressAir(), "no adapter: air not suppressed");

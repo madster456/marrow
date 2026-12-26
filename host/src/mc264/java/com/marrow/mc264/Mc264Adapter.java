@@ -839,6 +839,8 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
     private int sdlKeyStateLen;
     private MemorySegment sdlKeyStateSeg;
     private int physicalMouseButtons;
+    /** GLFW-order mouse buttons whose press was consumed, so a hidden screen never sees a lone release. */
+    private int consumedMousePresses;
     private int lastSentRawActions;
     private int lastSentYawBits;
     private int lastSentPitchBits;
@@ -1339,6 +1341,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         agentDigTargetActive = false;
         pendingScreenPresses.set(0);
         physicalMouseButtons = 0;
+        consumedMousePresses = 0;
         hasSentActionState = false;
         runtime.clearDefaultNetS2cSender(defaultNetS2cSender);
         cachedClientConn = null;
@@ -1577,6 +1580,9 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
 
     boolean isClosingMarrowScreen() { return closingMarrowScreen; }
     boolean isSuspendedForVanillaChild() { return suspendedForVanillaChild; }
+    boolean isBuiltinMarrowScreenOpen() {
+        return marrowScreenOpen && activeMarrowScreenId >= ScreenMetaCodec.BUILTIN_SCREEN_MIN;
+    }
     void beginSuspendForVanillaChild() { suspendedForVanillaChild = true; }
     void clearSuspendedMarrowScreen(Minecraft mc) {
         suspendedForVanillaChild = false;
@@ -8581,6 +8587,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
             return;
         }
         if (!focused) {
+            ad.consumedMousePresses = 0;
             ad.runtime.setWindowFocused(false);
             return;
         }
@@ -10279,6 +10286,7 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         MarrowScreen.clearParent(mc);
         Mc264ScreenHooks.resetForScreenClosed();
         ad.pendingScreenPresses.set(0);
+        ad.consumedMousePresses = 0;
         if (ad.textInputOwned && mc != null) {
             mc.textInputManager().onTextInputFocusChange(ad, false);
         }
@@ -11230,7 +11238,11 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         int prevPubHudHidden = ad.pubHudHidden;
         ad.publishHudHidden(hudHidden);
         boolean containerOpen = renderGui && Mc264ContainerScreen.isContainerScreenOpen(mc);
-        if (wantHud && !ad.suspendedForVanillaChild && ((renderLevel && !hudHidden) || (renderGui && (ad.marrowScreenOpen || containerOpen)))) {
+        boolean promptBlocked = Mc264HudPhases.blocksHud2dForProtectedScreen(gui);
+        if (wantHud && !ad.suspendedForVanillaChild && !promptBlocked
+            && ((renderLevel && !hudHidden)
+                || (renderGui && (ad.marrowScreenOpen || containerOpen))
+                || Mc264HudPhases.replacesOpenScreen(gui, renderGui))) {
             ad.syncViewport(mc);
             ad.syncScreenOpenFlag(mc);
             Mc264HudPhases.onBeforeHud2d(ad, mc, gui);
@@ -11500,6 +11512,17 @@ public final class Mc264Adapter implements HostCoreRuntime.ServerCommandListener
         boolean consume = cancelled || wasMarrow || ad.isMarrowScreenActive()
             || ad.isDrawerCursorActive(ad.client)
             || (wasDrawer && action == InputConstants.PRESS && !ad.isScreenOpen(ad.client));
+        if (button < 32) {
+            int consumedBit = 1 << button;
+            if (action == InputConstants.PRESS) {
+                ad.consumedMousePresses = consume
+                    ? (ad.consumedMousePresses | consumedBit)
+                    : (ad.consumedMousePresses & ~consumedBit);
+            } else if (action == InputConstants.RELEASE) {
+                consume |= (ad.consumedMousePresses & consumedBit) != 0;
+                ad.consumedMousePresses &= ~consumedBit;
+            }
+        }
         if (consume) {
             Minecraft mc = ad.client;
             if (mc != null && mc.getFramerateLimitTracker() != null) {

@@ -219,6 +219,7 @@ public final class Mc264Hooks {
     public static final String CLS_BOSS_HEALTH_OVERLAY = "net/minecraft/client/gui/components/BossHealthOverlay";
     public static final String CLS_PLAYER_TAB_OVERLAY = "net/minecraft/client/gui/components/PlayerTabOverlay";
     public static final String CLS_SUBTITLE_OVERLAY = "net/minecraft/client/gui/components/SubtitleOverlay";
+    public static final String CLS_LOADING_OVERLAY = "net/minecraft/client/gui/screens/LoadingOverlay";
     public static final String CLS_EFFECTS_IN_INVENTORY =
         "net/minecraft/client/gui/screens/inventory/EffectsInInventory";
     public static final String CLS_RECIPE_BOOK_COMPONENT =
@@ -3971,6 +3972,12 @@ public final class Mc264Hooks {
                 HUD_PHASES, "onSubtitlesExtractExit", DESC_TOAST_EXTRACT,
                 Arg.aload(1))
         )),
+        // In 26.4.1 LoadingOverlay completes reloads in tick() and clears itself in update(), so
+        // vetoing extractRenderState skips only drawing and cannot stall setOverlay(null).
+        Map.entry(CLS_LOADING_OVERLAY, List.of(
+            Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
+                HUD_PHASES, "shouldSuppressOverlay", "()Z")
+        )),
         Map.entry(CLS_EFFECTS_IN_INVENTORY, List.of(
             Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "shouldSuppressInventoryEffects", "()Z")
@@ -4418,6 +4425,12 @@ public final class Mc264Hooks {
                 TOOLTIP_BRIDGE, "onSlotWidgetTooltipExit", "()V")
         )),
         Map.entry(CLS_SCREEN, List.of(
+            // Must precede onScreenExtractHead so HEAD_VETO keeps tooltip head/exit hooks balanced.
+            Hook.headVeto(
+                "extractRenderStateWithTooltipAndSubtitles", DESC_TOAST_EXTRACT,
+                HUD_PHASES, "shouldSuppressScreen",
+                "(Lnet/minecraft/client/gui/screens/Screen;)Z",
+                Arg.THIS),
             Hook.head(
                 "extractRenderStateWithTooltipAndSubtitles", DESC_TOAST_EXTRACT,
                 TOOLTIP_BRIDGE, "onScreenExtractHead",

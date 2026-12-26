@@ -6109,6 +6109,15 @@ public final class Mc264HooksTest {
             "Hud.extractVehicleHealth HEAD_VETO shouldSuppressVehicleHealth");
         check(hasHudHook(hudHooks, "extractTitle", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressTitles"),
             "Hud.extractTitle HEAD_VETO shouldSuppressTitles");
+        check(hasHudHook(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOADING_OVERLAY, false, false, false),
+                "extractRenderState", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressOverlay"),
+            "LoadingOverlay.extractRenderState HEAD_VETO shouldSuppressOverlay");
+        check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_LOADING_OVERLAY, true).isEmpty(),
+            "dedicated server has no LoadingOverlay hooks");
+        ClassFileHooker.Hook screenFirst = Mc264Hooks.hooksFor(Mc264Hooks.CLS_SCREEN, false, false, false).getFirst();
+        check(hasHudHook(List.of(screenFirst), "extractRenderStateWithTooltipAndSubtitles",
+                ClassFileHooker.Point.HEAD_VETO, "shouldSuppressScreen"),
+            "Screen.extractRenderStateWithTooltipAndSubtitles checks shouldSuppressScreen before tooltip head");
         check(hasHudHook(hudHooks, "extractHotbarAndDecorations", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressHotbar"),
             "Hud.extractHotbarAndDecorations keeps shouldSuppressHotbar");
         check(hasHudHook(hudHooks, "extractHotbarAndDecorations", ClassFileHooker.Point.TAIL, "onHotbarDecorationsTail"),
@@ -9583,13 +9592,15 @@ public final class Mc264HooksTest {
             "server does not target MinecartSpawner");
         check(!Mc264Hooks.isTargetClass("net/minecraft/world/entity/vehicle/minecart/MinecartSpawner", false),
             "client does not target MinecartSpawner");
-        check(Mc264Hooks.targetClasses(false, false, false).size() == 266,
-            "expected 266 base client target classes when agent=false, got "
+        check(Mc264Hooks.targetClasses(false, false, false).size() == 267,
+            "expected 267 base client target classes when agent=false, got "
                 + Mc264Hooks.targetClasses(false, false, false).size());
-        check(Mc264Hooks.targetClasses(false, true, false).size() == 267,
-            "expected 267 client target classes when agent=true, headless=false, got "
+        check(Mc264Hooks.targetClasses(false, true, false).size() == 268,
+            "expected 268 client target classes when agent=true, headless=false, got "
                 + Mc264Hooks.targetClasses(false, true, false).size());
-        check(clientTargets.size() == 268, "expected 268 client target classes, got " + clientTargets.size());
+        check(clientTargets.size() == 269, "expected 269 client target classes, got " + clientTargets.size());
+        check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, false), "client targets LoadingOverlay");
+        check(!Mc264Hooks.isTargetClass(Mc264Hooks.CLS_LOADING_OVERLAY, true), "dedicated server skips LoadingOverlay");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, true), "server targets TagLoader");
         check(Mc264Hooks.isTargetClass(Mc264Hooks.CLS_TAG_LOADER, false, false, false), "base client targets TagLoader");
         check(Mc264Hooks.hooksFor(Mc264Hooks.CLS_TAG_LOADER, true).stream().anyMatch(hook ->
@@ -12745,8 +12756,48 @@ public final class Mc264HooksTest {
                             "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipHead");
                         check(swInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onSlotWidgetTooltipExit"),
                             "patched 26.4.1 SlotWidget calls onSlotWidgetTooltipExit");
+                    } else if (Mc264Hooks.CLS_LOADING_OVERLAY.equals(internal)) {
+                        check(invokesBefore(patched, "extractRenderState", Mc264Hooks.DESC_TOAST_EXTRACT,
+                                Mc264Hooks.HUD_PHASES + ".shouldSuppressOverlay",
+                                "net/minecraft/client/gui/GuiGraphicsExtractor.guiWidth"),
+                            "patched 26.4.1 LoadingOverlay.extractRenderState checks shouldSuppressOverlay at HEAD");
+                        // Soft-lock guard: LoadingOverlay must still finish reloads in tick() and clear
+                        // itself in update(), never mutating fields or calling setOverlay/onFinish in draw.
+                        boolean drawMutatesOrFinishes = false;
+                        for (java.lang.classfile.MethodModel mm : ClassFile.of().parse(raw).methods()) {
+                            if ("extractRenderState".equals(mm.methodName().stringValue())
+                                && Mc264Hooks.DESC_TOAST_EXTRACT.equals(mm.methodType().stringValue())
+                                && mm.code().isPresent()) {
+                                for (java.lang.classfile.CodeElement ce : mm.code().get()) {
+                                    if (ce instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                        && (fi.opcode() == java.lang.classfile.Opcode.PUTFIELD
+                                            || fi.opcode() == java.lang.classfile.Opcode.PUTSTATIC)) {
+                                        drawMutatesOrFinishes = true;
+                                    } else if (ce instanceof java.lang.classfile.instruction.InvokeInstruction ii) {
+                                        String mn = ii.name().stringValue();
+                                        if ("setOverlay".equals(mn) || "accept".equals(mn) || "checkExceptions".equals(mn)) {
+                                            drawMutatesOrFinishes = true;
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        check(!drawMutatesOrFinishes,
+                            "raw 26.4.1 LoadingOverlay.extractRenderState has no field writes or finish/setOverlay calls");
+                        check(methodInvokes(raw, "update", "(Lnet/minecraft/client/DeltaTracker;)V")
+                                .contains("net/minecraft/client/gui/Gui.setOverlay"),
+                            "raw 26.4.1 LoadingOverlay.update clears overlay via Gui.setOverlay");
+                        check(methodInvokes(raw, "tick", "()V")
+                                .contains("java/util/function/Consumer.accept"),
+                            "raw 26.4.1 LoadingOverlay.tick runs onFinish.accept");
+                        check(Mc264Hooks.patchClass(internal, raw, true, resolver) == null,
+                            "dedicated server skips patching 26.4.1 LoadingOverlay");
                     } else if (Mc264Hooks.CLS_SCREEN.equals(internal)) {
                         Set<String> scInv = methodInvokes(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT);
+                        check(invokesBefore(patched, "extractRenderStateWithTooltipAndSubtitles", Mc264Hooks.DESC_TOAST_EXTRACT,
+                                Mc264Hooks.HUD_PHASES + ".shouldSuppressScreen",
+                                Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
+                            "patched 26.4.1 Screen checks shouldSuppressScreen before onScreenExtractHead");
                         check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractHead"),
                             "patched 26.4.1 Screen calls onScreenExtractHead");
                         check(scInv.contains(Mc264Hooks.TOOLTIP_BRIDGE + ".onScreenExtractExit"),
@@ -13241,6 +13292,11 @@ public final class Mc264HooksTest {
             check(wiredCheckpoints.equals(hookCheckpoints),
                 "Mc264Adapter startup checkpoints call verifyMc264Hooks: " + wiredCheckpoints);
             check(helperCallsBoot, "Mc264Adapter.verifyMc264Hooks delegates to Boot.requireMc264HooksHealthy");
+            byte[] adapterBytes = Files.readAllBytes(adapterClass);
+            Set<String> guiExtInv = methodInvokes(adapterBytes, "onGuiExtract", "(Lnet/minecraft/client/gui/Gui;ZZ)V");
+            check(guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".blocksHud2dForProtectedScreen")
+                    && guiExtInv.contains(Mc264Hooks.HUD_PHASES + ".replacesOpenScreen"),
+                "Mc264Adapter.onGuiExtract gates HOOK_HUD_2D on blocksHud2dForProtectedScreen and replacesOpenScreen");
             verifyMc264HudPhasesClass(adapterClass.resolveSibling("Mc264HudPhases.class"));
             testRenderpearlWorldBridgeSamplers(adapterClass.resolveSibling("RenderpearlWorldBridge.class"));
             testTerrainMaterialClassifierClass(adapterClass.resolveSibling("TerrainMaterialClassifier.class"));

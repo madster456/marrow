@@ -98,7 +98,7 @@ public final class HudPhaseCodecTest {
         checkEq(24, HudPhaseCodec.clampInset(24), "clamp 24");
         checkEq(2048, HudPhaseCodec.clampInset(9999), "clamp max");
 
-        // HUD_SUPPRESS_* bits 0..16 are pairwise disjoint and exactly fill SUPPRESS_VALID_MASK.
+        // HUD_SUPPRESS_* bits 0..17 are pairwise disjoint and exactly fill SUPPRESS_VALID_MASK.
         int[] suppressBits = {
             HudPhaseCodec.SUPPRESS_DEBUG_TEXT,
             HudPhaseCodec.SUPPRESS_DEBUG_CROSSHAIR,
@@ -117,6 +117,7 @@ public final class HudPhaseCodecTest {
             HudPhaseCodec.SUPPRESS_XP,
             HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR,
             HudPhaseCodec.SUPPRESS_TITLES,
+            HudPhaseCodec.SUPPRESS_SCREEN,
         };
         int combined = 0;
         for (int i = 0; i < suppressBits.length; i++) {
@@ -124,9 +125,11 @@ public final class HudPhaseCodecTest {
             checkEq(0, combined & suppressBits[i], "SUPPRESS bit " + i + " disjoint");
             combined |= suppressBits[i];
         }
-        checkEq(0x1FFFF, combined, "SUPPRESS bits 0..16 == 0x1FFFF");
+        checkEq(0x3FFFF, combined, "SUPPRESS bits 0..17 == 0x3FFFF");
         checkEq(combined, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK exact");
-        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 17), "bit 17 excluded");
+        checkEq(0, HudPhaseCodec.SUPPRESS_ALL_VANILLA & HudPhaseCodec.SUPPRESS_SCREEN,
+            "SUPPRESS_ALL_VANILLA excludes SUPPRESS_SCREEN");
+        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 18), "bit 18 excluded");
     }
 
     private static void testPhaseContextCodec() {

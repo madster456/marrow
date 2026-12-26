@@ -42,10 +42,42 @@ import net.minecraft.client.renderer.state.gui.BlitRenderState;
 import net.minecraft.client.renderer.state.gui.GuiItemRenderState;
 import net.minecraft.client.renderer.state.gui.GuiRenderState;
 import net.minecraft.client.resources.DefaultPlayerSkin;
+import com.mojang.realmsclient.gui.screens.configuration.RealmsPreferredRegionSelectionScreen;
+import net.minecraft.client.gui.components.PopupScreen;
 import net.minecraft.client.gui.components.debug.DebugScreenEntries;
+import net.minecraft.client.gui.screens.AccessibilityOnboardingScreen;
+import net.minecraft.client.gui.screens.AlertScreen;
+import net.minecraft.client.gui.screens.BackupConfirmScreen;
 import net.minecraft.client.gui.screens.ChatScreen;
+import net.minecraft.client.gui.screens.ConfirmScreen;
+import net.minecraft.client.gui.screens.DatapackLoadFailureScreen;
+import net.minecraft.client.gui.screens.DisconnectedScreen;
+import net.minecraft.client.gui.screens.ErrorScreen;
+import net.minecraft.client.gui.screens.FileFixerAbortedScreen;
 import net.minecraft.client.gui.screens.LevelLoadingScreen;
+import net.minecraft.client.gui.screens.LoadingOverlay;
+import net.minecraft.client.gui.screens.NoticeWithLinkScreen;
+import net.minecraft.client.gui.screens.OutOfMemoryScreen;
+import net.minecraft.client.gui.screens.ProgressScreen;
+import net.minecraft.client.gui.screens.RecoverWorldDataScreen;
 import net.minecraft.client.gui.screens.Screen;
+import net.minecraft.client.gui.screens.WorldOptionsScreen;
+import net.minecraft.client.gui.screens.dialog.DialogScreen;
+import net.minecraft.client.gui.screens.dialog.WaitingForResponseScreen;
+import net.minecraft.client.gui.screens.multiplayer.RestrictionsScreen;
+import net.minecraft.client.gui.screens.multiplayer.WarningScreen;
+import net.minecraft.client.gui.screens.options.OnlineOptionsScreen;
+import net.minecraft.client.gui.screens.options.UnsupportedGraphicsWarningScreen;
+import net.minecraft.client.gui.screens.reporting.AbstractReportScreen;
+import net.minecraft.client.gui.screens.reporting.ChatSelectionScreen;
+import net.minecraft.client.gui.screens.reporting.DiscardReportWarningScreen;
+import net.minecraft.client.gui.screens.reporting.ReportPlayerScreen;
+import net.minecraft.client.gui.screens.reporting.ReportReasonSelectionScreen;
+import net.minecraft.client.gui.screens.telemetry.TelemetryInfoScreen;
+import net.minecraft.client.gui.screens.worldselection.ConfirmExperimentalFeaturesScreen;
+import net.minecraft.client.gui.screens.worldselection.FileFixerProgressScreen;
+import net.minecraft.client.gui.screens.worldselection.OptimizeWorldScreen;
+import net.minecraft.realms.RealmsScreen;
 import net.minecraft.core.component.DataComponents;
 import net.minecraft.core.registries.BuiltInRegistries;
 import net.minecraft.network.chat.CommonComponents;
@@ -113,6 +145,62 @@ public final class Mc264HudPhases {
     private static boolean bossbarInsetPushed;
     private static boolean effectsInsetPushed;
     private static boolean subtitlesInsetPushed;
+
+    /**
+     * Screens that {@link HudPhaseCodec#SUPPRESS_SCREEN} must never hide: Marrow screens and
+     * pack-sync consent, confirmations/popups/dialogs/warnings/notices, error and disconnect
+     * screens (which ignore Escape), abuse-reporting and privacy/onboarding screens, destructive
+     * world or LAN-publish screens, Realms account/consent/billing/management screens, and
+     * {@code ProgressScreen} (which closes itself from {@code extractRenderState}).
+     */
+    private static final List<Class<? extends Screen>> ALWAYS_DRAWN_SCREENS = List.of(
+        MarrowScreen.class,
+        MarrowPackConsentScreen.class,
+        // Confirmations, popups, dialogs, and notices. ConfirmScreen also covers ConfirmLinkScreen,
+        // PrivacyConfirmLinkScreen, BanNoticeScreens, PackConfirmScreen, DeathScreen$TitleConfirmScreen,
+        // DialogScreen$WarningScreen, and FriendsListConfirmScreen.
+        ConfirmScreen.class,
+        BackupConfirmScreen.class,
+        PopupScreen.class,
+        ConfirmExperimentalFeaturesScreen.class,
+        DialogScreen.class,
+        WaitingForResponseScreen.class,
+        AlertScreen.class,
+        NoticeWithLinkScreen.class,
+        // Warnings, restrictions, privacy, and onboarding (WarningScreen covers SafetyScreen and CodeOfConductScreen).
+        WarningScreen.class,
+        UnsupportedGraphicsWarningScreen.class,
+        RestrictionsScreen.class,
+        TelemetryInfoScreen.class,
+        OnlineOptionsScreen.class,
+        AccessibilityOnboardingScreen.class,
+        // Abuse reporting (AbstractReportScreen covers Chat/Name/SkinReportScreen).
+        AbstractReportScreen.class,
+        ReportPlayerScreen.class,
+        ReportReasonSelectionScreen.class,
+        ChatSelectionScreen.class,
+        DiscardReportWarningScreen.class,
+        // Errors, disconnects, and destructive world or multiplayer-publish screens.
+        ErrorScreen.class,
+        OutOfMemoryScreen.class,
+        DisconnectedScreen.class,
+        DatapackLoadFailureScreen.class,
+        RecoverWorldDataScreen.class,
+        FileFixerAbortedScreen.class,
+        FileFixerProgressScreen.class,
+        OptimizeWorldScreen.class,
+        WorldOptionsScreen.class,
+        // Realms (covers RealmsConfirmScreen, RealmsTermsScreen, RealmsParentalConsentScreen,
+        // RealmsGenericErrorScreen, RealmsBrokenWorldScreen, RealmsResetWorldScreen, RealmsPdpScreen, etc.).
+        RealmsScreen.class,
+        RealmsPreferredRegionSelectionScreen.class,
+        // Self-closing from extractRenderState.
+        ProgressScreen.class
+    );
+
+    /** Matches package-private nested screens such as {@code ConfirmExperimentalFeaturesScreen$DetailsScreen}. */
+    private static final String CONFIRM_EXPERIMENTAL_NESTED_PREFIX =
+        ConfirmExperimentalFeaturesScreen.class.getName() + "$";
 
     // Render-thread sprite alias index (rebuilt lazily when MSPR reloads or on first sprite draw).
     private static volatile boolean spriteIndexDirty = true;
@@ -459,6 +547,110 @@ public final class Mc264HudPhases {
     /** {@code HEAD_VETO} on {@code Hud.extractTitle(GuiGraphicsExtractor)}. */
     public static boolean shouldSuppressTitles() {
         return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_TITLES) != 0;
+    }
+
+    /**
+     * Returns {@code true} when {@link HudPhaseCodec#SUPPRESS_SCREEN} is active and a replacement
+     * {@code HOOK_HUD_2D} UI can safely draw. Fails open to vanilla when no {@code HOOK_HUD_2D}
+     * subscriber is active, while a vanilla child of a {@link MarrowScreen} is shown, or while F1
+     * hides the HUD (since the runtime drops UI focus, text input, and icon staging while hidden).
+     */
+    static boolean shouldSuppressScreens() {
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null || ad.isSuspendedForVanillaChild()) {
+            return false;
+        }
+        HostCoreRuntime rt = ad.hostRuntime();
+        if (rt == null || !rt.isInitialized()
+            || (rt.hudSuppressMask() & HudPhaseCodec.SUPPRESS_SCREEN) == 0
+            || (rt.activeHooksMask() & HostAbi.HOOK_HUD_2D) == 0L) {
+            return false;
+        }
+        Minecraft mc = ad.clientInstance();
+        return mc != null && mc.gui != null && (mc.gui.hud == null || !mc.gui.hud.isHidden());
+    }
+
+    /**
+     * {@code HEAD_VETO} on {@code LoadingOverlay.extractRenderState(GuiGraphicsExtractor)}. A fading
+     * overlay also renders the underlying screen, so it stays visible over any exempt screen or
+     * built-in {@code 0xFF00..=0xFFFF} {@link MarrowScreen} (which blocks mod {@code HOOK_HUD_2D}).
+     */
+    public static boolean shouldSuppressOverlay() {
+        if (!shouldSuppressScreens()) {
+            return false;
+        }
+        Mc264Adapter ad = Mc264Adapter.activeAdapter();
+        if (ad == null) {
+            return false;
+        }
+        Minecraft mc = ad.clientInstance();
+        Screen screen = mc != null && mc.gui != null ? mc.gui.screen() : null;
+        return canSuppressOverlay(screen != null ? screen.getClass() : null, ad.isBuiltinMarrowScreenOpen());
+    }
+
+    static boolean canSuppressOverlay(Class<?> screen, boolean builtinMarrowOpen) {
+        if (screen == null) {
+            return true;
+        }
+        if (MarrowScreen.class.isAssignableFrom(screen)) {
+            return !builtinMarrowOpen;
+        }
+        return isHideableScreen(screen);
+    }
+
+    /** {@code HEAD_VETO} on {@code Screen.extractRenderStateWithTooltipAndSubtitles(GuiGraphicsExtractor)}. */
+    public static boolean shouldSuppressScreen(Screen screen) {
+        return shouldSuppressScreens() && isHideableScreen(screen);
+    }
+
+    static boolean isHideableScreen(Screen screen) {
+        return screen != null && isHideableScreen(screen.getClass());
+    }
+
+    static boolean isHideableScreen(Class<?> screen) {
+        if (screen == null || !Screen.class.isAssignableFrom(screen)) {
+            return false;
+        }
+        if (screen.getName().startsWith(CONFIRM_EXPERIMENTAL_NESTED_PREFIX)) {
+            return false;
+        }
+        for (int i = 0, n = ALWAYS_DRAWN_SCREENS.size(); i < n; i++) {
+            if (ALWAYS_DRAWN_SCREENS.get(i).isAssignableFrom(screen)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Returns {@code true} for exempt non-{@link MarrowScreen} screens that must stay unobstructed. */
+    static boolean isAlwaysDrawnPrompt(Class<?> screen) {
+        return screen != null
+            && Screen.class.isAssignableFrom(screen)
+            && !MarrowScreen.class.isAssignableFrom(screen)
+            && !isHideableScreen(screen);
+    }
+
+    /**
+     * Returns {@code true} while {@link HudPhaseCodec#SUPPRESS_SCREEN} is set and an exempt
+     * non-{@link MarrowScreen} screen is open, preventing post-GUI {@code HOOK_HUD_2D} from
+     * painting a replacement screen over a consent, confirmation, warning, error, or Realms prompt.
+     */
+    static boolean blocksHud2dForProtectedScreen(Gui gui) {
+        if (gui == null || (activeSuppressMask() & HudPhaseCodec.SUPPRESS_SCREEN) == 0) {
+            return false;
+        }
+        Screen screen = gui.screen();
+        return screen != null && isAlwaysDrawnPrompt(screen.getClass());
+    }
+
+    /** Returns {@code true} when {@code HOOK_HUD_2D} must run in place of a suppressed overlay or screen. */
+    static boolean replacesOpenScreen(Gui gui, boolean renderGui) {
+        if (gui == null) {
+            return false;
+        }
+        return gui.overlay() != null
+            ? gui.overlay() instanceof LoadingOverlay && shouldSuppressOverlay()
+            : renderGui && shouldSuppressScreen(gui.screen());
     }
 
     private static int activeSuppressMask() {

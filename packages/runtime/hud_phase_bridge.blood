@@ -347,6 +347,29 @@ pub fn rt_hud_set_suppress(mut b: HostBridge, mod_slot: u32, mask: u32) -> bool 
     if mod_slot >= MAX_MOD_SLOTS || (mask & (~marrow.HUD_SUPPRESS_VALID_MASK)) != 0u32 {
         return false
     }
+    // Only an active, non-quarantined, locally installed mod subscribed to HOOK_HUD_2D may hide
+    // an open vanilla screen; reject mods that cannot draw a replacement (including during on_init)
+    // and server-pushed remote mods not verified against the player's local baseline.
+    if (mask & marrow.HUD_SUPPRESS_SCREEN) != 0u32 {
+        let .Some(mi) = svc_find_mod_meta_idx(b.mods, mod_slot) else { return false }
+        if !b.mods[mi].enabled || b.mods[mi].quarantined { return false }
+        if (b.mods[mi].hooks_mask & wire.HOOK_HUD_2D) == 0u64 { return false }
+        if b.mod_cfg.remote_session {
+            if b.mod_cfg.server_mod_ids.contains(b.mods[mi].id)
+                && !b.mod_cfg.local_mod_ids.contains(b.mods[mi].id)
+            {
+                return false
+            }
+            let su: u64 = mod_slot.to_u64()
+            if su < b.mod_ids.len()
+                && b.mod_ids[su].len() > 0u64
+                && b.mod_cfg.server_mod_ids.contains(b.mod_ids[su])
+                && !b.mod_cfg.local_mod_ids.contains(b.mod_ids[su])
+            {
+                return false
+            }
+        }
+    }
     let idx: u64 = mod_slot.to_u64()
     if b.hud_phase.slot_suppress[idx] != mask {
         b.hud_phase.slot_suppress[idx] = mask

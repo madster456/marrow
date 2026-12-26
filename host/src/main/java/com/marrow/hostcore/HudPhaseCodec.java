@@ -140,12 +140,13 @@ public final class HudPhaseCodec {
     public static final int SUPPRESS_XP = 1 << 14;
     public static final int SUPPRESS_ATTACK_INDICATOR = 1 << 15;
     public static final int SUPPRESS_TITLES = 1 << 16;
+    public static final int SUPPRESS_SCREEN = 1 << 17;
     public static final int SUPPRESS_VALID_MASK =
         SUPPRESS_DEBUG_TEXT | SUPPRESS_DEBUG_CROSSHAIR | SUPPRESS_BOSSBAR | SUPPRESS_SIDEBAR
             | SUPPRESS_TEXTURE_OVERLAY | SUPPRESS_CROSSHAIR | SUPPRESS_HOTBAR | SUPPRESS_ALL_VANILLA
             | SUPPRESS_INVENTORY_EFFECTS | SUPPRESS_HEALTH | SUPPRESS_ARMOR | SUPPRESS_FOOD
             | SUPPRESS_AIR | SUPPRESS_VEHICLE_HEALTH | SUPPRESS_XP | SUPPRESS_ATTACK_INDICATOR
-            | SUPPRESS_TITLES;
+            | SUPPRESS_TITLES | SUPPRESS_SCREEN;
 
     public static final int INSET_BOSSBAR_TOP = 0;
     public static final int INSET_EFFECTS_TOP = 1;

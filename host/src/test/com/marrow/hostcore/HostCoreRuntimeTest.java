@@ -3919,9 +3919,10 @@ public final class HostCoreRuntimeTest {
             int perBarBits = HudPhaseCodec.SUPPRESS_HEALTH | HudPhaseCodec.SUPPRESS_ARMOR
                 | HudPhaseCodec.SUPPRESS_FOOD | HudPhaseCodec.SUPPRESS_AIR
                 | HudPhaseCodec.SUPPRESS_VEHICLE_HEALTH | HudPhaseCodec.SUPPRESS_XP
-                | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR | HudPhaseCodec.SUPPRESS_TITLES;
+                | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR | HudPhaseCodec.SUPPRESS_TITLES
+                | HudPhaseCodec.SUPPRESS_SCREEN;
             st.putInt(HudPhaseCodec.MHC1_SUPPRESS_OFF,
-                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 17) | (1 << 20));
+                HudPhaseCodec.SUPPRESS_BOSSBAR | perBarBits | (1 << 18) | (1 << 20));
             st.putInt(HudPhaseCodec.MHC1_INSET_BOSSBAR_OFF, 36);
             st.putInt(HudPhaseCodec.MHC1_INSET_EFFECTS_OFF, 9999);
             st.putInt(HudPhaseCodec.MHC1_INSET_SUBTITLES_OFF, -5);

@@ -3772,6 +3772,8 @@ public final class Mc264Hooks {
                 ADAPTER, "onHudDisconnected", "()V"),
             Hook.headVeto("extractRenderState", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "shouldSuppressAllVanillaHud", "()Z"),
+            Hook.headVeto("extractTitle", DESC_TOAST_EXTRACT,
+                HUD_PHASES, "shouldSuppressTitles", "()Z"),
             Hook.head("extractRenderState", DESC_TOAST_EXTRACT,
                 HUD_PHASES, "onHudExtractHead",
                 "(Lnet/minecraft/client/gui/Hud;Lnet/minecraft/client/gui/GuiGraphicsExtractor;)V",

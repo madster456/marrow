@@ -456,6 +456,11 @@ public final class Mc264HudPhases {
         return resolveHudAttackIndicator(option, activeSuppressMask());
     }
 
+    /** {@code HEAD_VETO} on {@code Hud.extractTitle(GuiGraphicsExtractor)}. */
+    public static boolean shouldSuppressTitles() {
+        return (activeSuppressMask() & HudPhaseCodec.SUPPRESS_TITLES) != 0;
+    }
+
     private static int activeSuppressMask() {
         Mc264Adapter ad = Mc264Adapter.activeAdapter();
         HostCoreRuntime rt = ad != null ? ad.hostRuntime() : null;

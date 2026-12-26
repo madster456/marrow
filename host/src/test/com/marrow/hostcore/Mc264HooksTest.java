@@ -6107,6 +6107,8 @@ public final class Mc264HooksTest {
             "Hud.extractAirBubbles TAIL onAirTail");
         check(hasHudHook(hudHooks, "extractVehicleHealth", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressVehicleHealth"),
             "Hud.extractVehicleHealth HEAD_VETO shouldSuppressVehicleHealth");
+        check(hasHudHook(hudHooks, "extractTitle", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressTitles"),
+            "Hud.extractTitle HEAD_VETO shouldSuppressTitles");
         check(hasHudHook(hudHooks, "extractHotbarAndDecorations", ClassFileHooker.Point.HEAD_VETO, "shouldSuppressHotbar"),
             "Hud.extractHotbarAndDecorations keeps shouldSuppressHotbar");
         check(hasHudHook(hudHooks, "extractHotbarAndDecorations", ClassFileHooker.Point.TAIL, "onHotbarDecorationsTail"),
@@ -6352,6 +6354,9 @@ public final class Mc264HooksTest {
         check(invokesBefore(patched, "extractVehicleHealth", dExt,
                 hp + ".shouldSuppressVehicleHealth", Mc264Hooks.CLS_HUD + ".getPlayerVehicleWithHealth"),
             "patched 26.4.1 Hud.extractVehicleHealth checks shouldSuppressVehicleHealth at HEAD");
+        check(invokesBefore(patched, "extractTitle", dExt,
+                hp + ".shouldSuppressTitles", Mc264Hooks.CLS_HUD + ".getFont"),
+            "patched 26.4.1 Hud.extractTitle checks shouldSuppressTitles at HEAD");
 
         String dArmor = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIII)V";
         String dHearts = "(Lnet/minecraft/client/gui/GuiGraphicsExtractor;Lnet/minecraft/world/entity/player/Player;IIIIFIIIZ)V";

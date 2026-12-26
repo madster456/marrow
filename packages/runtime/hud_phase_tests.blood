@@ -152,8 +152,8 @@ test "rt_hud_controls_multimod_quarantine_disconnect_and_denial" {
                 assert marrow.Ui.add_client_message("/local-only", marrow.CLIENT_MSG_SYSTEM)
             }
             provide { marrow.Ui = marrow.BmodUiLayer(vb) } {
-                assert marrow.Ui.set_hud_suppress(marrow.HUD_SUPPRESS_DEBUG_TEXT | marrow.HUD_SUPPRESS_SIDEBAR | marrow.HUD_SUPPRESS_DEBUG_CROSSHAIR | marrow.HUD_SUPPRESS_TEXTURE_OVERLAY | marrow.HUD_SUPPRESS_CROSSHAIR | marrow.HUD_SUPPRESS_HOTBAR | marrow.HUD_SUPPRESS_ALL_VANILLA | marrow.HUD_SUPPRESS_INVENTORY_EFFECTS | marrow.HUD_SUPPRESS_ARMOR | marrow.HUD_SUPPRESS_FOOD | marrow.HUD_SUPPRESS_AIR | marrow.HUD_SUPPRESS_VEHICLE_HEALTH | marrow.HUD_SUPPRESS_ATTACK_INDICATOR)
-                assert !marrow.Ui.set_hud_suppress(1u32 << 16u32)
+                assert marrow.Ui.set_hud_suppress(marrow.HUD_SUPPRESS_DEBUG_TEXT | marrow.HUD_SUPPRESS_SIDEBAR | marrow.HUD_SUPPRESS_DEBUG_CROSSHAIR | marrow.HUD_SUPPRESS_TEXTURE_OVERLAY | marrow.HUD_SUPPRESS_CROSSHAIR | marrow.HUD_SUPPRESS_HOTBAR | marrow.HUD_SUPPRESS_ALL_VANILLA | marrow.HUD_SUPPRESS_INVENTORY_EFFECTS | marrow.HUD_SUPPRESS_ARMOR | marrow.HUD_SUPPRESS_FOOD | marrow.HUD_SUPPRESS_AIR | marrow.HUD_SUPPRESS_VEHICLE_HEALTH | marrow.HUD_SUPPRESS_TITLES | marrow.HUD_SUPPRESS_ATTACK_INDICATOR)
+                assert !marrow.Ui.set_hud_suppress(1u32 << 17u32)
                 assert marrow.Ui.set_hud_inset(marrow.HUD_INSET_BOSSBAR_TOP, 48i32)
                 assert marrow.Ui.set_hud_inset(marrow.HUD_INSET_EFFECTS_TOP, 9999i32)
                 assert marrow.Ui.add_client_message("drop-me", marrow.CLIENT_MSG_ACTIONBAR)
@@ -164,14 +164,14 @@ test "rt_hud_controls_multimod_quarantine_disconnect_and_denial" {
         let slot_a_sup: u32 = marrow.HUD_SUPPRESS_BOSSBAR | marrow.HUD_SUPPRESS_HEALTH | marrow.HUD_SUPPRESS_XP
         assert raw_read_u32(st_addr + MHC1_OFF) == MHC1_MAGIC
         assert raw_read_u32(st_addr + MHC1_OFF + 8u64) == marrow.HUD_SUPPRESS_VALID_MASK
-        assert marrow.HUD_SUPPRESS_VALID_MASK == 0xFFFFu32
+        assert marrow.HUD_SUPPRESS_VALID_MASK == 0x1FFFFu32
         assert raw_read_u32(st_addr + MHC1_OFF + 12u64) == 48u32
         assert raw_read_u32(st_addr + MHC1_OFF + 16u64) == 2048u32
         assert raw_read_u32(st_addr + MHC1_OFF + 20u64) == 14u32
 
-        // Raw vtable dispatch also rejects unknown bit (1 << 16) without altering MHC1.
+        // Raw vtable dispatch also rejects unknown bit (1 << 17) without altering MHC1.
         let bad_sup: [u8; 4] = [0u8; 4]
-        wire.put_u32_le(mut bad_sup, 0u64, 1u32 << 16u32)
+        wire.put_u32_le(mut bad_sup, 0u64, 1u32 << 17u32)
         sys.SysC.msys_mem_write(in_s, bad_sup)
         assert mrt_svc_dispatch(abi_vtable.SVC_UI, 0u64, sb, marrow.OP_UI_SET_HUD_SUPPRESS, in_s, 4u32, out_s, 1u32) == abi_vtable.SVC_ERR_BAD_ARG
         assert raw_read_u32(st_addr + MHC1_OFF + 8u64) == marrow.HUD_SUPPRESS_VALID_MASK

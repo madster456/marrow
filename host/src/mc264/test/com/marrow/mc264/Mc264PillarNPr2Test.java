@@ -84,11 +84,12 @@ public final class Mc264PillarNPr2Test {
             | HudPhaseCodec.SUPPRESS_ATTACK_INDICATOR;
         checkEq(0, barBits & 0x1FF, "per-bar bits disjoint from bits 0..8");
         checkEq(barBits, HudPhaseCodec.SUPPRESS_VALID_MASK & barBits, "per-bar bits in valid mask");
-        checkEq(0xFFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0xFFFF");
-        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 16), "bit 16 not in valid mask");
+        checkEq(0x1FFFF, HudPhaseCodec.SUPPRESS_VALID_MASK, "SUPPRESS_VALID_MASK == 0x1FFFF");
+        checkEq(0, HudPhaseCodec.SUPPRESS_VALID_MASK & (1 << 17), "bit 17 not in valid mask");
 
         // No active adapter: all per-bar suppress checks and HEAD_VETO hooks fail open to vanilla (false).
         check(!Mc264HudPhases.shouldSuppressHealth(), "no adapter: health not suppressed");
+        check(!Mc264HudPhases.shouldSuppressTitles(), "no adapter: titles not suppressed");
         check(!Mc264HudPhases.shouldSuppressArmor(), "no adapter: armor not suppressed");
         check(!Mc264HudPhases.shouldSuppressFood(), "no adapter: food not suppressed");
         check(!Mc264HudPhases.shouldSuppressAir(), "no adapter: air not suppressed");

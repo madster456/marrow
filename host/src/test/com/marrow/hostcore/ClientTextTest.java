@@ -217,11 +217,61 @@ public final class ClientTextTest {
             }
         }
         check(resolveGuardsDispatch, "Mc264TooltipBridge.resolve checks isRuntimeDispatchActive");
+
+        // Security, allowlist, and zero-reflection bytecode audit for Ui.client_option (Mc264ClientOptions).
+        Set<String> optCalls = new HashSet<>();
+        Set<String> optFieldRefs = new HashSet<>();
+        int optClassCount = 0;
+        try (DirectoryStream<Path> classes = Files.newDirectoryStream(dir, "Mc264ClientOptions*.class")) {
+            for (Path file : classes) {
+                optClassCount++;
+                for (MethodModel method : ClassFile.of().parse(Files.readAllBytes(file)).methods()) {
+                    method.code().ifPresent(code -> {
+                        for (CodeElement element : code) {
+                            if (element instanceof InvokeInstruction call) {
+                                optCalls.add(call.owner().asInternalName() + "." + call.name().stringValue());
+                            } else if (element instanceof java.lang.classfile.instruction.FieldInstruction fi
+                                && "net/minecraft/client/Options".equals(fi.owner().asInternalName())) {
+                                optFieldRefs.add(fi.name().stringValue());
+                            }
+                        }
+                    });
+                }
+            }
+        }
+        check(optClassCount >= 1, "Mc264ClientOptions class compiled");
+        check(optFieldRefs.isEmpty(), "Mc264ClientOptions never accesses raw Options fields, got " + optFieldRefs);
+        for (String forbidden : List.of(
+            "processOptions", "processDumpedOptions", "save", "load", "updateResourcePacks",
+            "chatLinksPrompt", "chatLinks", "onlyShowSecureChat", "allowServerListing",
+            "hideMatchedNames", "operatorItemsTab", "realmsNotifications", "allowCursorChanges",
+            "soundDevice", "sharePresence", "inGameNotification", "quitShortcuts",
+            "preferredGraphicsBackend", "preferDXGIPresent", "saveChatDrafts",
+            "telemetryOptInExtra", "debugGuiScale"
+        )) {
+            check(!optCalls.contains("net/minecraft/client/Options." + forbidden),
+                "Mc264ClientOptions never calls Options." + forbidden);
+        }
+        for (String call : optCalls) {
+            check(!call.startsWith("java/lang/reflect/")
+                && !call.startsWith("java/lang/invoke/MethodHandles")
+                && !call.startsWith("java/lang/Class.getDeclared")
+                && !call.equals("java/lang/Class.forName")
+                && !call.equals("java/lang/Class.getMethod")
+                && !call.equals("java/lang/Class.getField"),
+                "Mc264ClientOptions uses zero reflection: " + call);
+        }
+        check(optCalls.contains("net/minecraft/client/OptionInstance$ValueSet.validateValue"),
+            "Mc264ClientOptions validates writes via ValueSet.validateValue");
+        check(optCalls.contains("net/minecraft/client/Options.broadcastOptions"),
+            "Mc264ClientOptions calls Options.broadcastOptions for synced options");
     }
 
     private static void testStyledClientTextConstants() {
         check(HostQueryCodec.OP_CLIENT_TEXT == 44, "OP_CLIENT_TEXT == 44");
         check(HostQueryCodec.OP_HIDE_CLIENT_MESSAGE == 45, "OP_HIDE_CLIENT_MESSAGE == 45");
+        check(HostQueryCodec.OP_SCOREBOARD == 46, "OP_SCOREBOARD == 46");
+        check(HostQueryCodec.OP_CLIENT_OPTION == 47, "OP_CLIENT_OPTION == 47");
         check(HostQueryCodec.CLIENT_TEXT_REQ_BYTES == 16, "CLIENT_TEXT_REQ_BYTES == 16");
         check(HostQueryCodec.CLIENT_TEXT_MAX_BYTES == 65_532, "CLIENT_TEXT_MAX_BYTES == 65532");
         check(4 + HostQueryCodec.CLIENT_TEXT_MAX_BYTES <= HostQueryCodec.MAX_BUFFER_BYTES,

@@ -38,7 +38,8 @@ import net.minecraft.world.scores.Scoreboard;
  * returning styled client text as packed little-endian {@code TextRunSpan} records and signed-in
  * account name/UUID (never tokens or session credentials), and
  * {@link HostQueryCodec#OP_HIDE_CLIENT_MESSAGE} (op 45) for selective chat-box hiding, and
- * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot.
+ * {@link HostQueryCodec#OP_SCOREBOARD} (op 46) for the scores of one display slot, and
+ * {@link HostQueryCodec#OP_CLIENT_OPTION} (op 47) for allowlisted vanilla options (see {@link Mc264ClientOptions}).
  */
 final class Mc264ClientText implements HostQueryCodec.Handler {
     /** Source IDs matching {@code packages/sdk/client_text.blood}. */
@@ -289,6 +290,18 @@ final class Mc264ClientText implements HostQueryCodec.Handler {
         }
         if (op == HostQueryCodec.OP_SCOREBOARD) {
             return readScores(in, out);
+        }
+        if (op == HostQueryCodec.OP_CLIENT_OPTION) {
+            if (!Mc264ClientOptions.isRequest(in) || out == null || out.length < Mc264ClientOptions.HDR_BYTES) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            Minecraft mc = Minecraft.getInstance();
+            if (mc == null || !mc.isSameThread()) {
+                return HostQueryCodec.ERR_NOT_FOUND;
+            }
+            boolean headless = Boolean.getBoolean("marrow.headless")
+                || (adapter != null && adapter.hostRuntime().isHeadless());
+            return Mc264ClientOptions.handle(mc, headless, in, out);
         }
         if (op != HostQueryCodec.OP_CLIENT_TEXT
             || in == null || out == null

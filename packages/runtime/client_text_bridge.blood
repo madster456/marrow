@@ -1,7 +1,7 @@
 namespace runtime
 
-// Runtime bridge for client text (`Ui.client_text`, `Ui.hide_client_message`, and `Ui.scoreboard`,
-// `HostQueryCodec` ops 44..46).
+// Runtime bridge for client text and options (`Ui.client_text`, `Ui.hide_client_message`,
+// `Ui.scoreboard`, and `Ui.client_option`, `HostQueryCodec` ops 44..47).
 
 /// `HostQueryCodec.OP_CLIENT_TEXT = 44`.
 pub const HQ_CLIENT_TEXT: u32 = 44u32
@@ -9,6 +9,8 @@ pub const HQ_CLIENT_TEXT: u32 = 44u32
 pub const HQ_HIDE_CLIENT_MESSAGE: u32 = 45u32
 /// `HostQueryCodec.OP_SCOREBOARD = 46`.
 pub const HQ_SCOREBOARD: u32 = 46u32
+/// `HostQueryCodec.OP_CLIENT_OPTION = 47`.
+pub const HQ_CLIENT_OPTION: u32 = 47u32
 
 /// Dispatches `OP_UI_CLIENT_TEXT` and `OP_UI_SCOREBOARD` directly from `svc_dispatch_with_handles_aux_raw`.
 priv fn rt_dispatch_ui_client_text(
@@ -143,4 +145,90 @@ priv fn rt_dispatch_ui_hide_client_message(
     let ok: bool = marrow.sim_hide_client_message_locked(mut b_sl[0u64].sim, seq)
     rt_box_put<HostBridge>(bh, move b_bx)
     svc_reply_bool(out_ptr, out_cap, ok)
+}
+
+/// Dispatches `OP_UI_CLIENT_OPTION` directly from `svc_dispatch_with_handles_aux_raw`.
+priv fn rt_dispatch_ui_client_option(
+    bh: u64,
+    granted_caps: u64,
+    mod_slot: u32,
+    in_ptr: u64,
+    in_len: u32,
+    out_ptr: u64,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    if bh == 0u64 { return abi_vtable.SVC_ERR_UNSUPPORTED }
+    let (denied, live): (bool, bool) = rt_mex_client_state(bh)
+    if denied { return abi_vtable.SVC_ERR_DENIED }
+    let len: u64 = in_len.to_u64()
+    let hdr: u64 = marrow.CLIENT_OPTION_REQ_HDR_BYTES
+    if len <= hdr || len > hdr + marrow.CLIENT_OPTION_NAME_MAX_BYTES { return abi_vtable.SVC_ERR_BAD_ARG }
+    if out_cap.to_u64() < marrow.CLIENT_OPTION_HDR_BYTES { return abi_vtable.SVC_ERR_TOO_SMALL }
+    if in_ptr == 0u64 || out_ptr == 0u64 { return abi_vtable.SVC_ERR_BAD_ARG }
+    let buf: [u8; 80] = [0u8; 80]
+    sys.SysC.msys_mem_copy(in_ptr, mut buf[0u64..len])
+    let req: [u8] = buf[0u64..len]
+    if req[0u64] > 1u8 || !marrow.client_option_name_bytes_valid(req[hdr..len]) {
+        return abi_vtable.SVC_ERR_BAD_ARG
+    }
+    let write: bool = req[0u64] == 1u8
+    let zero_end: u64 = if write { 8u64 } else { 16u64 }
+    for i in 1u64..zero_end {
+        if req[i] != 0u8 { return abi_vtable.SVC_ERR_BAD_ARG }
+    }
+    if write && (granted_caps & abi_vtable.SVC_BIT_INPUT_WRITE) == 0u64 {
+        note_denied_service(bh, mod_slot, abi_vtable.SVC_INPUT_WRITE)
+        return abi_vtable.SVC_ERR_DENIED
+    }
+    let max: u64 = marrow.CLIENT_OPTION_HDR_BYTES + marrow.CLIENT_OPTION_TEXT_MAX_BYTES
+    let cap: u64 = if out_cap.to_u64() < max { out_cap.to_u64() } else { max }
+    let resp: [u8; 1024] = [0u8; 1024]
+    let rl: u64 = marrow.CLIENT_OPTION_HDR_BYTES
+    // Absent sentinel: `CLIENT_OPTION_CHOICE` with `count == 0`.
+    resp[0u64] = marrow.CLIENT_OPTION_CHOICE
+    if write {
+        let g_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let g_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut g_bx)
+        let inactive: bool = match svc_find_mod_meta_idx(g_sl[0u64].mods, mod_slot) {
+            .Some(mi) => !g_sl[0u64].mods[mi].enabled || g_sl[0u64].mods[mi].quarantined,
+            .None => false,
+        }
+        let remote: bool = inactive || rt_is_remote_pushed_mod_slot(g_sl[0u64], mod_slot)
+        let sim_mode: u8 = g_sl[0u64].sim_cmd_mode
+        let sink_h: u64 = g_sl[0u64].sim_sink_handle
+        rt_box_put<HostBridge>(bh, move g_bx)
+        if remote { return abi_vtable.SVC_ERR_DENIED }
+        if sim_mode != SIM_CMD_LIVE {
+            rt_sim_sink_note_suppressed(sink_h)
+            return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
+        }
+    }
+    let name: str = std.text.from_utf8_slice(req[hdr..len]) ?? ""
+    if !marrow.client_option_is_allowed(name) {
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
+    }
+    let set_val: f64 = if write { wire.get_f64_le(req, 8u64) } else { 0.0f64 }
+    if write && (!marrow.client_option_is_writable(name) || !std.f64.is_finite(set_val)) {
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
+    }
+    if live {
+        let rc: i64 = sys.SysC.msys_host_query_call(HQ_CLIENT_OPTION, req, mut resp[0u64..cap])
+        if rc >= rl.to_i64() && rc <= cap.to_i64() {
+            rl = rc.to_u64()
+        } else {
+            for z in 0u64..marrow.CLIENT_OPTION_HDR_BYTES { resp[z] = 0u8 }
+            resp[0u64] = marrow.CLIENT_OPTION_CHOICE
+        }
+        return svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
+    }
+    let set: Option<f64> = if write { .Some(set_val) } else { .None }
+    let b_bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+    let b_sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut b_bx)
+    let got: Option<(marrow.ClientOption, u64)> = marrow.sim_client_option_locked_with_len(mut b_sl[0u64].sim, name, set, mut resp[rl..cap])
+    rt_box_put<HostBridge>(bh, move b_bx)
+    if got is .Some((opt, copied)) {
+        marrow.encode_client_option(mut resp, opt)
+        rl = rl + copied
+    }
+    svc_reply_bytes(out_ptr, out_cap, resp[0u64..rl])
 }

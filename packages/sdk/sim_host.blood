@@ -2180,6 +2180,8 @@ pub struct SimState {
     pub hidden_messages: Vec<u64>
     /// Simulated `Ui.client_text` and `Ui.scoreboard` entries.
     pub client_texts: Vec<SimClientText>
+    /// Simulated `Ui.client_option` entries.
+    pub client_options: Vec<SimClientOption>
     /// Last clamped vertical HUD inset offsets (`HUD_INSET_*`) set via `Ui.set_hud_inset`.
     pub hud_insets: [i32; 3]
     /// Phase-tagged UI draws recorded while `hud_phase_ctx` is `.Some(...)`.
@@ -2946,6 +2948,7 @@ pub fn SimState.new() -> SimState {
         hud_suppress_mask: 0u32
         hidden_messages: Vec.new<u64>()
         client_texts: Vec.new<SimClientText>()
+        client_options: Vec.new<SimClientOption>()
         hud_insets: [0i32; 3]
         hud_phase_draws: Vec.new<HudPhaseDraw>()
         player_head_draws: Vec.new<PlayerHeadDraw>()

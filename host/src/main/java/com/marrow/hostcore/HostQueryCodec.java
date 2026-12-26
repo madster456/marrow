@@ -135,6 +135,8 @@ public final class HostQueryCodec {
     public static final int OP_HIDE_CLIENT_MESSAGE = 45;
     /** Client: read the objective name and every score of one display slot (4-byte u32 total header). */
     public static final int OP_SCOREBOARD = 46;
+    /** Client: read and optionally set one allowlisted vanilla client option by its {@code options.txt} key. */
+    public static final int OP_CLIENT_OPTION = 47;
 
     /** Request byte size for {@link #OP_CLIENT_TEXT}: {@code source: u8, zero: [u8; 3], want: u32, index: u64}. */
     public static final int CLIENT_TEXT_REQ_BYTES = 16;

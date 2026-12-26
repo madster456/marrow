@@ -4168,6 +4168,9 @@ pub layer BmodUiLayer(ctx: VtableCallCtx): Ui needs { VtableInvoker } {
     fn client_text(source: u8, index: u64, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, OP_UI_CLIENT_TEXT, source, index, mut out)
     }
+    fn client_option(name: str, set: Option<f64>, mut text: [u8]) -> Option<ClientOption> {
+        bmod_call_client_option(ctx, name, set, mut text)
+    }
     fn scoreboard(display_slot: u8, mut out: [u8]) -> u32 {
         bmod_call_client_text(ctx, OP_UI_SCOREBOARD, display_slot, 0u64, mut out)
     }

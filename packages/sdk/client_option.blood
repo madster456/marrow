@@ -1,0 +1,389 @@
+namespace marrow
+
+// Vanilla client options (`Ui.client_option`).
+//
+// Request: `has_set: u8 (0 or 1), zero: [u8; 7], set: f64 (0 when has_set == 0), name: [u8; 1..=64]`.
+// Reply:   `kind: u8, zero: [u8; 3], count: u32, position: f64, text_len: u32, text`.
+// Absent sentinel reply: `kind = CLIENT_OPTION_CHOICE (1), count = 0, position = 0.0, text_len = 0`.
+
+/// `ClientOption.kind`: on or off; `position` is `0.0` or `1.0` and `count` is `2`.
+pub const CLIENT_OPTION_TOGGLE: u8 = 0u8
+/// `ClientOption.kind`: one of `count` choices; `position` is its 0-based integer index.
+pub const CLIENT_OPTION_CHOICE: u8 = 1u8
+/// `ClientOption.kind`: a slider; `position` is in `0.0..=1.0` and `count` is `0`.
+pub const CLIENT_OPTION_SLIDER: u8 = 2u8
+
+/// Longest option name accepted by `Ui.client_option`.
+pub const CLIENT_OPTION_NAME_MAX_BYTES: u64 = 64u64
+/// Longest UTF-8 caption prefix copied by one `Ui.client_option` call (`1024 - 20`).
+pub const CLIENT_OPTION_TEXT_MAX_BYTES: u64 = 1004u64
+/// Request header byte size before the option name.
+pub const CLIENT_OPTION_REQ_HDR_BYTES: u64 = 16u64
+/// Reply header byte size before the UTF-8 caption.
+pub const CLIENT_OPTION_HDR_BYTES: u64 = 20u64
+
+/// State of one allowlisted vanilla client option.
+@derive(Copy, Eq)
+pub struct ClientOption {
+    /// `CLIENT_OPTION_*` control type.
+    pub kind: u8
+    /// Number of choices (`2` for a toggle, `0` for a slider).
+    pub count: u32
+    /// Current value in the range described by `kind`.
+    pub position: f64
+    /// Full UTF-8 byte length of the localized vanilla caption.
+    pub text_len: u32
+}
+
+/// Returns `true` when `raw` is a non-empty ASCII `[A-Za-z0-9_]` option key of at most
+/// `CLIENT_OPTION_NAME_MAX_BYTES` bytes.
+@budget(max_heap_allocs: 0)
+pub fn client_option_name_bytes_valid(raw: [u8]) -> bool {
+    if raw.is_empty() || raw.len() > CLIENT_OPTION_NAME_MAX_BYTES {
+        return false
+    }
+    let i: u64 = 0u64
+    while i < raw.len() {
+        let c: u8 = raw[i]
+        let ok: bool = (c >= 0x41u8 && c <= 0x5Au8)
+            || (c >= 0x61u8 && c <= 0x7Au8)
+            || (c >= 0x30u8 && c <= 0x39u8)
+            || c == 0x5Fu8
+        if !ok {
+            return false
+        }
+        i += 1u64
+    }
+    true
+}
+
+/// Returns `true` when `name` is an allowlisted read-only vanilla option (readable with `.Hud`,
+/// never writable via `Ui.client_option`).
+@budget(max_heap_allocs: 0)
+pub fn client_option_is_read_only(name: str) -> bool {
+    match name {
+        "hideLightningFlashes" => true,
+        "chatVisibility" => true,
+        "reducedDebugInfo" => true,
+        "narratorHotkey" => true,
+        "highContrast" => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `name` is in the explicit writable allowlist for `Ui.client_option`.
+///
+/// Mirrors `Mc264ClientOptions.WRITABLE_OPTIONS`. Security, privacy, online/presence, telemetry,
+/// fingerprinting, resource-pack, keybind, and graphics-backend options are excluded, and
+/// `client_option_is_read_only` options always return `false`. Note that `fullscreen`,
+/// `exclusiveFullscreen`, `macFullscreenMenuVisibility`, `narrator`, `directionalAudio`, and
+/// `soundCategory_master` writes are additionally refused when running headless.
+@budget(max_heap_allocs: 0)
+pub fn client_option_is_writable(name: str) -> bool {
+    match name {
+        // Controls and gameplay.
+        "autoJump" => true,
+        "rotateWithMinecart" => true,
+        "autoSuggestions" => true,
+        "discrete_mouse_scroll" => true,
+        "invertXMouse" => true,
+        "invertYMouse" => true,
+        "toggleCrouch" => true,
+        "toggleSprint" => true,
+        "toggleAttack" => true,
+        "toggleUse" => true,
+        "sprintWindow" => true,
+        "mouseSensitivity" => true,
+        "mouseWheelSensitivity" => true,
+        "ctrlClickEmulatesRightClick" => true,
+        "mainHand" => true,
+        "attackIndicator" => true,
+        // Accessibility, HUD, and chat display.
+        "showSubtitles" => true,
+        "bobView" => true,
+        "darkMojangStudiosBackground" => true,
+        "hideSplashTexts" => true,
+        "damageTiltStrength" => true,
+        "highContrastBlockOutline" => true,
+        "chatColors" => true,
+        "chatOpacity" => true,
+        "chatLineSpacing" => true,
+        "textBackgroundOpacity" => true,
+        "backgroundForChatOnly" => true,
+        "chatHeightFocused" => true,
+        "chatDelay" => true,
+        "chatHeightUnfocused" => true,
+        "chatScale" => true,
+        "chatWidth" => true,
+        "notificationDisplayTime" => true,
+        "showAutosaveIndicator" => true,
+        "panoramaScrollSpeed" => true,
+        "menuBackgroundBlurriness" => true,
+        "fovEffectScale" => true,
+        "darknessEffectScale" => true,
+        "glintSpeed" => true,
+        "glintStrength" => true,
+        "screenEffectScale" => true,
+        "forceUnicodeFont" => true,
+        "japaneseGlyphVariants" => true,
+        "narrator" => true,
+        // Video and graphics.
+        "ao" => true,
+        "biomeBlendRadius" => true,
+        "chunkSectionFadeInTime" => true,
+        "cutoutLeaves" => true,
+        "enableVsync" => true,
+        "entityDistanceScaling" => true,
+        "entityShadows" => true,
+        "fov" => true,
+        "graphicsPreset" => true,
+        "prioritizeChunkUpdates" => true,
+        "fullscreen" => true,
+        "exclusiveFullscreen" => true,
+        "macFullscreenMenuVisibility" => true,
+        "gamma" => true,
+        "guiScale" => true,
+        "maxAnisotropyBit" => true,
+        "textureFiltering" => true,
+        "maxFps" => true,
+        "improvedFog" => true,
+        "improvedTransparency" => true,
+        "inactivityFpsLimit" => true,
+        "mipmapLevels" => true,
+        "particles" => true,
+        "renderClouds" => true,
+        "cloudRange" => true,
+        "renderDistance" => true,
+        "simulationDistance" => true,
+        "vignette" => true,
+        "weatherRadius" => true,
+        // Audio and sound categories.
+        "directionalAudio" => true,
+        "musicToast" => true,
+        "musicFrequency" => true,
+        "soundCategory_master" => true,
+        "soundCategory_music" => true,
+        "soundCategory_record" => true,
+        "soundCategory_weather" => true,
+        "soundCategory_block" => true,
+        "soundCategory_hostile" => true,
+        "soundCategory_neutral" => true,
+        "soundCategory_player" => true,
+        "soundCategory_ambient" => true,
+        "soundCategory_voice" => true,
+        "soundCategory_ui" => true,
+        // Player skin model parts.
+        "modelPart_cape" => true,
+        "modelPart_jacket" => true,
+        "modelPart_left_sleeve" => true,
+        "modelPart_right_sleeve" => true,
+        "modelPart_left_pants_leg" => true,
+        "modelPart_right_pants_leg" => true,
+        "modelPart_hat" => true,
+        _ => false,
+    }
+}
+
+/// Returns `true` when `name` is in the explicit readable allowlist for `Ui.client_option`
+/// (either writable or read-only).
+@budget(max_heap_allocs: 0)
+pub fn client_option_is_allowed(name: str) -> bool {
+    client_option_is_writable(name) || client_option_is_read_only(name)
+}
+
+/// Returns whether an option of `kind` and `count` accepts `position` (rejects `NaN`, infinities,
+/// unknown kinds, negative/out-of-range values, and non-integer toggle/choice indices).
+@budget(max_heap_allocs: 0)
+pub fn client_option_accepts(kind: u8, count: u32, position: f64) -> bool {
+    if !std.f64.is_finite(position) || !(position >= 0.0f64) {
+        return false
+    }
+    if kind == CLIENT_OPTION_SLIDER {
+        return position <= 1.0f64
+    }
+    if kind == CLIENT_OPTION_TOGGLE {
+        return count == 2u32 && (position == 0.0f64 || position == 1.0f64)
+    }
+    if kind == CLIENT_OPTION_CHOICE {
+        return count > 0u32 && position < count.to_f64() && position == position.floor()
+    }
+    false
+}
+
+/// Encodes a `Ui.client_option` request into `out` and returns its byte length, or `0` when `name`
+/// is invalid or `out` is too small.
+@budget(max_heap_allocs: 0)
+pub fn encode_client_option_req(mut out: [u8], name: str, set: Option<f64>) -> u64 {
+    let nb: [u8] = name
+    if !client_option_name_bytes_valid(nb) {
+        return 0u64
+    }
+    let n: u64 = CLIENT_OPTION_REQ_HDR_BYTES + nb.len()
+    if out.len() < n {
+        return 0u64
+    }
+    for i in 0u64..CLIENT_OPTION_REQ_HDR_BYTES { out[i] = 0u8 }
+    if set is .Some(v) {
+        out[0u64] = 1u8
+        let norm: f64 = if v == 0.0f64 { 0.0f64 } else { v }
+        wire.put_f64_le(mut out, 8u64, norm)
+    }
+    let _n: u64 = copy_bytes_into(nb, mut out[CLIENT_OPTION_REQ_HDR_BYTES..n])
+    n
+}
+
+/// Decodes the 20-byte fixed header of a `Ui.client_option` reply, or `.None` when truncated or
+/// malformed (including unknown `kind`, non-zero padding, or non-finite/out-of-range `position`).
+/// The absent sentinel (`kind == CLIENT_OPTION_CHOICE`, `count == 0`, `position == 0.0`) decodes
+/// as `.Some` so callers can distinguish it from a corrupt header.
+@budget(max_heap_allocs: 0)
+pub fn decode_client_option(src: [u8]) -> Option<ClientOption> {
+    if src.len() < CLIENT_OPTION_HDR_BYTES {
+        return .None
+    }
+    let kind: u8 = src[0u64]
+    if kind > CLIENT_OPTION_SLIDER || src[1u64] != 0u8 || src[2u64] != 0u8 || src[3u64] != 0u8 {
+        return .None
+    }
+    let count: u32 = wire.get_u32_le(src, 4u64)
+    let raw_pos: f64 = wire.get_f64_le(src, 8u64)
+    let text_len: u32 = wire.get_u32_le(src, 16u64)
+    if kind == CLIENT_OPTION_CHOICE && count == 0u32 {
+        if raw_pos != 0.0f64 || text_len != 0u32 {
+            return .None
+        }
+        return .Some(ClientOption { kind, count, position: 0.0f64, text_len: 0u32 })
+    }
+    if kind == CLIENT_OPTION_SLIDER && count != 0u32 {
+        return .None
+    }
+    if !client_option_accepts(kind, count, raw_pos) {
+        return .None
+    }
+    let position: f64 = if raw_pos == 0.0f64 { 0.0f64 } else { raw_pos }
+    .Some(ClientOption { kind, count, position, text_len })
+}
+
+/// Encodes the 20-byte fixed header of a `Ui.client_option` reply into `out` (no-op if too small).
+@budget(max_heap_allocs: 0)
+pub fn encode_client_option(mut out: [u8], opt: ClientOption) {
+    if out.len() < CLIENT_OPTION_HDR_BYTES {
+        return
+    }
+    wire.put_u32_le(mut out, 0u64, opt.kind.to_u32())
+    wire.put_u32_le(mut out, 4u64, opt.count)
+    wire.put_f64_le(mut out, 8u64, opt.position)
+    wire.put_u32_le(mut out, 16u64, opt.text_len)
+}
+
+/// One simulated vanilla client option stored in `SimState`.
+pub struct SimClientOption {
+    /// Option name as in `options.txt`.
+    pub name: str
+    /// Current option state.
+    pub state: ClientOption
+    /// Localized caption (left unchanged when a mod sets the simulated option).
+    pub text: str
+}
+
+/// Adds or replaces an allowlisted simulated option on a locked `SimState`.
+/// Excluded option names, invalid kinds/positions, and captions exceeding `u32.MAX` are ignored.
+pub fn sim_set_client_option_locked(mut st: SimState, name: str, kind: u8, count: u32, position: f64, text: str) {
+    if !client_option_is_allowed(name) || !client_option_accepts(kind, count, position) {
+        return
+    }
+    let tb: [u8] = text
+    if tb.len() > 0xFFFF_FFFFu64 {
+        return
+    }
+    let norm: f64 = if position == 0.0f64 { 0.0f64 } else { position }
+    let state: ClientOption = ClientOption { kind, count, position: norm, text_len: tb.len().to_u32() }
+    for i in 0u64..st.client_options.len() {
+        if st.client_options[i].name == name {
+            st.client_options[i].state = state
+            st.client_options[i].text = text.clone()
+            return
+        }
+    }
+    st.client_options.push(SimClientOption { name: name.clone(), state, text: text.clone() })
+}
+
+/// Adds or replaces an allowlisted simulated option in `SimHost`.
+pub fn sim_set_client_option(s: std.sync.Shared<std.sync.Mutex<SimState>>, name: str, kind: u8, count: u32, position: f64, text: str) {
+    std.sync.Shared.with_mutex<SimState, ()>(s, |mut st: SimState| -> () {
+        sim_set_client_option_locked(mut st, name, kind, count, position, text)
+    })
+}
+
+/// Applies `Ui.client_option` to a locked `SimState`, copying a UTF-8-boundary-safe caption prefix
+/// into `text` and returning `(state, copied_bytes)`.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_option_locked_with_len(mut st: SimState, name: str, set: Option<f64>, mut text: [u8]) -> Option<(ClientOption, u64)> {
+    if !client_option_is_allowed(name) {
+        return .None
+    }
+    for i in 0u64..st.client_options.len() {
+        if st.client_options[i].name != name { continue }
+        if set is .Some(v) {
+            let cur: ClientOption = st.client_options[i].state
+            if !client_option_is_writable(name) || !client_option_accepts(cur.kind, cur.count, v) {
+                return .None
+            }
+            st.client_options[i].state.position = if v == 0.0f64 { 0.0f64 } else { v }
+        }
+        let cap0: u64 = if text.len() < CLIENT_OPTION_TEXT_MAX_BYTES { text.len() } else { CLIENT_OPTION_TEXT_MAX_BYTES }
+        let s_len: u64 = st.client_options[i].text.len()
+        let lim: u64 = if s_len < cap0 { s_len } else { cap0 }
+        let cut: u64 = st.client_options[i].text.floor_char_boundary(lim)
+        let raw: [u8] = st.client_options[i].text
+        let _n: u64 = copy_bytes_into(raw[0u64..cut], mut text)
+        return .Some((st.client_options[i].state, cut))
+    }
+    .None
+}
+
+/// Applies `Ui.client_option` to a locked `SimState` and copies a UTF-8-boundary-safe caption
+/// prefix into `text`.
+@budget(max_heap_allocs: 0)
+pub fn sim_client_option_locked(mut st: SimState, name: str, set: Option<f64>, mut text: [u8]) -> Option<ClientOption> {
+    match sim_client_option_locked_with_len(mut st, name, set, mut text) {
+        .Some((opt, _)) => .Some(opt),
+        .None => .None,
+    }
+}
+
+priv fn bmod_call_client_option(ctx: VtableCallCtx, name: str, set: Option<f64>, mut text: [u8]) -> Option<ClientOption> needs { VtableInvoker } {
+    if !bmod_can_call(ctx, abi_vtable.SVC_UI) {
+        return .None
+    }
+    let req: [u8; 80] = [0u8; 80]
+    let len: u64 = encode_client_option_req(mut req, name, set)
+    if len == 0u64 {
+        return .None
+    }
+    let want: u64 = if text.len() < CLIENT_OPTION_TEXT_MAX_BYTES { text.len() } else { CLIENT_OPTION_TEXT_MAX_BYTES }
+    let resp: [u8; 1024] = [0u8; 1024]
+    let .Some(n) = bmod_call_fixed(ctx, abi_vtable.SVC_UI, OP_UI_CLIENT_OPTION, req[0u64..len], mut resp[0u64..(CLIENT_OPTION_HDR_BYTES + want)]) else {
+        return .None
+    }
+    let .Some(opt) = decode_client_option(resp[0u64..n]) else {
+        return .None
+    }
+    if opt.count == 0u32 && opt.kind != CLIENT_OPTION_SLIDER {
+        return .None
+    }
+    let payload_len: u64 = n - CLIENT_OPTION_HDR_BYTES
+    let want_copy: u64 = if opt.text_len.to_u64() < want { opt.text_len.to_u64() } else { want }
+    let copied: u64 = if payload_len < want_copy { payload_len } else { want_copy }
+    let cap_slice: [u8] = resp[CLIENT_OPTION_HDR_BYTES..(CLIENT_OPTION_HDR_BYTES + copied)]
+    if !std.bytes.is_valid_utf8(cap_slice) {
+        return .None
+    }
+    let _c: u64 = copy_bytes_into(cap_slice, mut text)
+    let z: u64 = copied
+    while z < want_copy {
+        text[z] = 0u8
+        z += 1u64
+    }
+    .Some(opt)
+}

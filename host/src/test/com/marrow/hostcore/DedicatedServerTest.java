@@ -64,6 +64,7 @@ public final class DedicatedServerTest {
         "Mc264BoatsClient",
         "Mc264ClientCommands",
         "Mc264ClientMenuEx",
+        "Mc264ClientOptions",
         "Mc264ClientText",
         "Mc264EmiMenu",
         "Mc264ClientRecipes",

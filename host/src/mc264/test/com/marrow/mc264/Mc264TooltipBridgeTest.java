@@ -240,7 +240,131 @@ public final class Mc264TooltipBridgeTest {
             checkEq(0, Mc264ClientText.encodeRuns(List.of()).totalBytes(), "empty lines -> 0");
             runHiddenMessageChecks();
             runScoreboardChecks(ct);
+            runClientOptionChecks(ct);
             return checks;
+        }
+
+        private static void runClientOptionChecks(Mc264ClientText ct) {
+            int op = HostQueryCodec.OP_CLIENT_OPTION;
+            byte[] req = new byte[Mc264ClientOptions.REQ_HDR_BYTES + 3];
+            req[16] = 'f';
+            req[17] = 'o';
+            req[18] = 'v';
+            byte[] out = new byte[64];
+            check(Mc264ClientOptions.isRequest(req), "opt: valid read request");
+            byte[] nulName = new byte[Mc264ClientOptions.REQ_HDR_BYTES + 3];
+            check(!Mc264ClientOptions.isRequest(nulName), "opt: reject NUL bytes in name");
+            for (byte badChar : new byte[] { '\n', '\r', ':', '.', '/', ' ', (byte) 0x80 }) {
+                byte[] bad = req.clone();
+                bad[17] = badChar;
+                check(!Mc264ClientOptions.isRequest(bad), "opt: reject invalid name byte " + (badChar & 0xFF));
+            }
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, null, out), "opt: reject null in");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, null), "opt: reject null out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, req, new byte[19]), "opt: reject short out");
+            checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, new byte[Mc264ClientOptions.REQ_HDR_BYTES], out),
+                "opt: reject empty name");
+            byte[] tooLong = new byte[Mc264ClientOptions.REQ_HDR_BYTES + Mc264ClientOptions.NAME_MAX_BYTES + 1];
+            java.util.Arrays.fill(tooLong, Mc264ClientOptions.REQ_HDR_BYTES, tooLong.length, (byte) 'a');
+            check(!Mc264ClientOptions.isRequest(tooLong), "opt: reject name > 64 B");
+            for (int r = 0; r < 16; r++) {
+                byte[] bad = req.clone();
+                bad[r] = 2;
+                checkEq(HostQueryCodec.ERR_NOT_FOUND, ct.handle(op, bad, out), "opt: reject read header byte " + r);
+            }
+            byte[] writeReq = req.clone();
+            writeReq[0] = 1;
+            writeReq[8] = 1;
+            check(Mc264ClientOptions.isRequest(writeReq), "opt: write request allows payload in bytes 8..15");
+
+            // Position validation.
+            check(Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, 0.0), "opt: slider 0");
+            check(Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, 0.5), "opt: slider 0.5");
+            check(Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, 1.0), "opt: slider 1");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, Double.NaN), "opt: slider NaN");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, Double.POSITIVE_INFINITY), "opt: slider +Inf");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, Double.NEGATIVE_INFINITY), "opt: slider -Inf");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, -0.01), "opt: slider < 0");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_SLIDER, 0, 1.01), "opt: slider > 1");
+            check(Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_CHOICE, 3, 2.0), "opt: choice last");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_CHOICE, 3, 3.0), "opt: choice oob");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_CHOICE, 0, 0.0), "opt: choice empty");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_TOGGLE, 2, 0.5), "opt: toggle frac");
+            check(!Mc264ClientOptions.accepts(Mc264ClientOptions.KIND_TOGGLE, 3, 1.0), "opt: toggle bad count");
+            check(!Mc264ClientOptions.accepts(99, 2, 0.0), "opt: unknown kind");
+
+            // Excluded security/privacy/telemetry/fingerprinting/backend keys.
+            for (String blocked : List.of(
+                "chatLinksPrompt", "chatLinks", "onlyShowSecureChat", "skipMultiplayerWarning",
+                "telemetryOptInExtra", "allowServerListing", "hideMatchedNames", "operatorItemsTab",
+                "realmsNotifications", "lastServer", "soundDevice", "resourcePacks",
+                "incompatibleResourcePacks", "key_key.jump", "syncChunkWrites", "useNativeTransport",
+                "glDebugVerbosity", "version", "joinedFirstServer", "onboardAccessibility",
+                "logIps", "allowCursorChanges", "fullscreenResolution", "overrideWidth",
+                "overrideHeight", "hideServerAddress", "sharePresence", "inGameNotification",
+                "quitShortcuts", "preferredGraphicsBackend", "preferDXGIPresent", "saveChatDrafts",
+                "lang", "tutorialStep", "startedCleanly", "debugGuiScale"
+            )) {
+                check(!Mc264ClientOptions.isAllowed(blocked), "opt: excluded not readable: " + blocked);
+                check(!Mc264ClientOptions.isSettable(blocked, false), "opt: excluded not writable: " + blocked);
+            }
+            // Read-only keys.
+            for (String ro : List.of("hideLightningFlashes", "chatVisibility", "reducedDebugInfo", "narratorHotkey", "highContrast")) {
+                check(Mc264ClientOptions.isAllowed(ro), "opt: read-only readable: " + ro);
+                check(!Mc264ClientOptions.isSettable(ro, false), "opt: read-only not writable: " + ro);
+            }
+            // Headless-blocked writes.
+            for (String hl : Mc264ClientOptions.HEADLESS_READ_ONLY_OPTIONS) {
+                check(Mc264ClientOptions.isSettable(hl, false), "opt: writable non-headless: " + hl);
+                check(!Mc264ClientOptions.isSettable(hl, true), "opt: refused headless: " + hl);
+            }
+            check(Mc264ClientOptions.isSettable("fov", true), "opt: fov writable headless");
+            check(java.util.Collections.disjoint(Mc264ClientOptions.WRITABLE_OPTIONS, Mc264ClientOptions.READ_ONLY_OPTIONS),
+                "opt: writable and read-only sets are disjoint");
+
+            // Exact Java <-> Blood allowlist parity against packages/sdk/client_option.blood.
+            Path bloodFile = Path.of("packages", "sdk", "client_option.blood");
+            if (Files.isRegularFile(bloodFile)) {
+                try {
+                    String src = Files.readString(bloodFile, StandardCharsets.UTF_8);
+                    checkEq(Mc264ClientOptions.READ_ONLY_OPTIONS, extractBloodMatchKeys(src, "client_option_is_read_only"),
+                        "opt: Java/Blood READ_ONLY_OPTIONS parity");
+                    checkEq(Mc264ClientOptions.WRITABLE_OPTIONS, extractBloodMatchKeys(src, "client_option_is_writable"),
+                        "opt: Java/Blood WRITABLE_OPTIONS parity");
+                } catch (java.io.IOException ioe) {
+                    throw new AssertionError("FAIL: reading client_option.blood", ioe);
+                }
+            }
+
+            // Reply encoding, UTF-8 truncation, and -0.0 normalization.
+            byte[] reply = new byte[22];
+            checkEq(22L, Mc264ClientOptions.reply(reply, Mc264ClientOptions.KIND_CHOICE, 3, -0.0, "caption"),
+                "opt: caption cut to buffer");
+            ByteBuffer b = ByteBuffer.wrap(reply).order(ByteOrder.LITTLE_ENDIAN);
+            checkEq(Mc264ClientOptions.KIND_CHOICE, b.getInt(), "opt: reply kind");
+            checkEq(3, b.getInt(), "opt: reply count");
+            checkEq(0L, b.getLong(), "opt: -0.0 normalized to +0.0 bits");
+            checkEq(7, b.getInt(), "opt: reply full text_len");
+            checkEq("ca", new String(reply, 20, 2, StandardCharsets.UTF_8), "opt: caption prefix");
+            checkEq(21L, Mc264ClientOptions.reply(new byte[22], Mc264ClientOptions.KIND_TOGGLE, 2, 1.0, "a\u00e9"),
+                "opt: caption cut on UTF-8 boundary");
+        }
+
+        private static java.util.Set<String> extractBloodMatchKeys(String src, String fnName) {
+            int start = src.indexOf("pub fn " + fnName + "(");
+            if (start < 0) {
+                throw new AssertionError("FAIL: missing " + fnName);
+            }
+            int end = src.indexOf("_ => false,", start);
+            if (end < 0) {
+                throw new AssertionError("FAIL: missing wildcard in " + fnName);
+            }
+            java.util.Set<String> keys = new java.util.HashSet<>();
+            java.util.regex.Matcher m = java.util.regex.Pattern.compile("\"([A-Za-z0-9_]+)\"\\s*=>\\s*true").matcher(src.substring(start, end));
+            while (m.find()) {
+                keys.add(m.group(1));
+            }
+            return keys;
         }
 
         private static void runScoreboardChecks(Mc264ClientText ct) {
@@ -386,6 +510,19 @@ public final class Mc264TooltipBridgeTest {
             }
 
             runScoreboardBoardChecks();
+            // Issue #1184: verify all PlayerModelPart and SoundSource keys match the explicit allowlist.
+            for (net.minecraft.world.entity.player.PlayerModelPart part : net.minecraft.world.entity.player.PlayerModelPart.values()) {
+                String k = "modelPart_" + part.getId();
+                checkEq(part, Mc264ClientOptions.modelPart(k), "opt: modelPart " + k);
+                check(Mc264ClientOptions.WRITABLE_OPTIONS.contains(k), "opt: allowlist contains " + k);
+            }
+            check(Mc264ClientOptions.modelPart("cape") == null, "opt: modelPart requires prefix");
+            for (net.minecraft.sounds.SoundSource ss : net.minecraft.sounds.SoundSource.values()) {
+                String k = "soundCategory_" + ss.getName();
+                checkEq(ss, Mc264ClientOptions.soundSource(k), "opt: soundSource " + k);
+                check(Mc264ClientOptions.WRITABLE_OPTIONS.contains(k), "opt: allowlist contains " + k);
+            }
+            check(Mc264ClientOptions.soundSource("soundCategory_unknown") == null, "opt: unknown soundSource");
 
             // 1. RGBA (0xRRGGBBAA) -> ARGB (0xAARRGGBB).
             checkEq(0xCC112233, Mc264TooltipBridge.rgbaToArgb(0x112233CC), "rgbaToArgb");

@@ -240,6 +240,144 @@ test "hide_client_message_dispatch_gates_and_remote_mods" {
     }
 }
 
+
+test "client_option_dispatch_reads_sets_and_enforces_security" {
+    provide { sys.SysC, RtC } {
+        let in_addr: u64 = RtC.mrt_alloc_zero(128u64)
+        let out_addr: u64 = RtC.mrt_alloc_zero(64u64)
+        defer RtC.mrt_free(in_addr)
+        defer RtC.mrt_free(out_addr)
+
+        let b: HostBridge = HostBridge.new()
+        rt_slot_mod_id_set(mut b, 1u32, "ownmod")
+        rt_slot_mod_id_set(mut b, 2u32, "servermod")
+        b.mods.push(cst_make_mod_meta(1u32, "ownmod"))
+        b.mods.push(cst_make_mod_meta(2u32, "servermod"))
+        b.mod_cfg.remote_session = true
+        let _ins_s: bool = b.mod_cfg.server_mod_ids.insert("servermod")
+        marrow.sim_set_client_option_locked(mut b.sim, "ao", marrow.CLIENT_OPTION_TOGGLE, 2u32, 0.0f64, "Smooth: OFF")
+        marrow.sim_set_client_option_locked(mut b.sim, "gamma", marrow.CLIENT_OPTION_SLIDER, 0u32, 0.5f64, "a\u{00E9}b")
+        marrow.sim_set_client_option_locked(mut b.sim, "hideLightningFlashes", marrow.CLIENT_OPTION_TOGGLE, 2u32, 1.0f64, "Flashes: ON")
+        marrow.sim_set_client_option_locked(mut b.sim, "chatVisibility", marrow.CLIENT_OPTION_CHOICE, 3u32, 0.0f64, "Chat: Shown")
+        let bh: u64 = std.hot.box_new<std.Box<HostBridge>>(std.Box.new<HostBridge>(move b))
+        defer {
+            let _drop: std.Box<HostBridge> = std.hot.box_take<std.Box<HostBridge>>(bh)
+        }
+
+        let ui: u64 = abi_vtable.SVC_BIT_UI
+        let rw: u64 = ui | abi_vtable.SVC_BIT_INPUT_WRITE
+        let out: [u8; 32] = [0u8; 32]
+
+        // Local mod with .Hud + .InputWrite can write and read.
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .Some(1.0f64), 64u32) == 31i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        let want: marrow.ClientOption = marrow.ClientOption { kind: marrow.CLIENT_OPTION_TOGGLE, count: 2u32, position: 1.0f64, text_len: 11u32 }
+        assert marrow.decode_client_option(out) == .Some(want)
+        assert std.bytes.eq(out[20u64..31u64], "Smooth: OFF")
+
+        // Short buffer truncates on UTF-8 boundary and still reports full text_len.
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, ui, "gamma", .None, 22u32) == 21i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert wire.get_u32_le(out, 16u64) == 4u32 && out[20u64] == 0x61u8
+
+        // Unknown, excluded, read-only write, and out-of-range/NaN positions return absent sentinel (20 B).
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "nope", .None, 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "chatLinksPrompt", .Some(0.0f64), 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "soundDevice", .None, 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "hideLightningFlashes", .Some(0.0f64), 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "chatVisibility", .Some(2.0f64), 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .Some(2.0f64), 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "gamma", .Some(0.0f64 / 0.0f64), 64u32) == 20i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert out[0u64] == marrow.CLIENT_OPTION_CHOICE && wire.get_u32_le(out, 4u64) == 0u32
+
+        // Read-only option remains readable.
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, ui, "hideLightningFlashes", .None, 64u32) == 31i32
+
+        // Writes require .InputWrite and reject remote server-pushed or unregistered slots; reads stay allowed.
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, 0u64, "ao", .None, 64u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, ui, "ao", .Some(0.0f64), 64u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_option_as(bh, in_addr, out_addr, 2u32, rw, "ao", .Some(0.0f64), 64u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_option_as(bh, in_addr, out_addr, 3u32, rw, "ao", .Some(0.0f64), 64u32) == abi_vtable.SVC_ERR_DENIED
+        assert ct_t_option_as(bh, in_addr, out_addr, 2u32, ui, "ao", .None, 64u32) == 31i32
+
+        // Baseline-matched server mod in local_mod_ids may write.
+        let lx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let ll: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut lx)
+        let _ins_l: bool = ll[0u64].mod_cfg.local_mod_ids.insert("servermod")
+        rt_box_put<HostBridge>(bh, move lx)
+        assert ct_t_option_as(bh, in_addr, out_addr, 2u32, rw, "ao", .Some(1.0f64), 64u32) == 31i32
+
+        // Quarantined ModMeta is denied writes even outside a remote session.
+        let qx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let ql: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut qx)
+        ql[0u64].mod_cfg.remote_session = false
+        ql[0u64].mods[0u64].quarantined = true
+        rt_box_put<HostBridge>(bh, move qx)
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .Some(0.0f64), 64u32) == abi_vtable.SVC_ERR_DENIED
+
+        // Outside live simulation, writes are suppressed without mutating.
+        let mx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let ml: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut mx)
+        ml[0u64].mods[0u64].quarantined = false
+        ml[0u64].sim_cmd_mode = SIM_CMD_FORECAST
+        rt_box_put<HostBridge>(bh, move mx)
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .Some(0.0f64), 64u32) == 20i32
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, ui, "ao", .None, 64u32) == 31i32
+        sys.SysC.msys_mem_copy(out_addr, mut out)
+        assert marrow.decode_client_option(out) == .Some(want)
+
+        // Header, name-char, out_cap (before out_ptr == 0), and null-handle validation.
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "", .None, 64u32) == abi_vtable.SVC_ERR_BAD_ARG
+        assert ct_t_option_as(bh, in_addr, 0u64, 1u32, rw, "ao", .None, 0u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .None, 19u32) == abi_vtable.SVC_ERR_TOO_SMALL
+        assert ct_t_option_as(0u64, in_addr, out_addr, 1u32, rw, "ao", .None, 64u32) == abi_vtable.SVC_ERR_UNSUPPORTED
+        let raw_bad: [u8; 19] = [0u8; 19]
+        raw_bad[16u64] = 0x66u8
+        raw_bad[17u64] = 0x00u8
+        raw_bad[18u64] = 0x76u8
+        sys.SysC.msys_mem_write(in_addr, raw_bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, rw, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_CLIENT_OPTION, in_addr, 19u32, out_addr, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+        // Non-zero set payload on a read request is rejected.
+        raw_bad[17u64] = 0x6Fu8
+        raw_bad[8u64] = 1u8
+        sys.SysC.msys_mem_write(in_addr, raw_bad)
+        assert svc_dispatch_with_handles(abi_vtable.SVC_UI, rw, BMOD_SLOT_FLAG_ACTIVE, 0u64, 1u32, marrow.OP_UI_CLIENT_OPTION, in_addr, 19u32, out_addr, 64u32, 0u64, bh) == abi_vtable.SVC_ERR_BAD_ARG
+
+        // Denied on .Server hooks and dedicated servers.
+        let bx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let sl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut bx)
+        sl[0u64].sim_cmd_mode = SIM_CMD_LIVE
+        sl[0u64].is_server_hook = true
+        rt_box_put<HostBridge>(bh, move bx)
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .None, 64u32) == abi_vtable.SVC_ERR_DENIED
+
+        let dx: std.Box<HostBridge> = rt_box_take<HostBridge>(bh)
+        let dl: [HostBridge] = std.Box.view_of_mut<HostBridge>(mut dx)
+        dl[0u64].is_server_hook = false
+        dl[0u64].host_flags = dl[0u64].host_flags | wire.HOST_FLAG_SERVER
+        rt_box_put<HostBridge>(bh, move dx)
+        assert ct_t_option_as(bh, in_addr, out_addr, 1u32, rw, "ao", .None, 64u32) == abi_vtable.SVC_ERR_DENIED
+    }
+}
+
+priv fn ct_t_option_as(
+    bh: u64,
+    in_addr: u64,
+    out_addr: u64,
+    slot: u32,
+    caps: u64,
+    name: str,
+    set: Option<f64>,
+    out_cap: u32,
+) -> i32 needs { sys.SysC } {
+    let req: [u8; 80] = [0u8; 80]
+    let n0: u64 = marrow.encode_client_option_req(mut req, name, set)
+    let n: u64 = if n0 == 0u64 { 16u64 } else { n0 }
+    sys.SysC.msys_mem_write(in_addr, req[0u64..n])
+    svc_dispatch_with_handles(abi_vtable.SVC_UI, caps, BMOD_SLOT_FLAG_ACTIVE, 0u64, slot, marrow.OP_UI_CLIENT_OPTION, in_addr, n.to_u32(), out_addr, out_cap, 0u64, bh)
+}
+
 priv fn ct_t_hide(
     bh: u64,
     slot: u32,

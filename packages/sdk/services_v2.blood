@@ -1440,6 +1440,27 @@ pub shareable service Ui {
     /// Denied on `.Server` hooks, dedicated servers, and remote server-pushed mods not verified in
     /// the player's local baseline with `SVC_ERR_DENIED`.
     fn hide_client_message(seq: u64) -> bool
+    /// Reads, and with `.Some(position)` first sets, an allowlisted vanilla client option by its
+    /// `options.txt` key (for example `fov`, `soundCategory_master`, or `modelPart_cape`). Copies a
+    /// UTF-8-boundary-safe prefix of its localized vanilla button caption (such as `"FOV: 90"`) into
+    /// `text` (up to `CLIENT_OPTION_TEXT_MAX_BYTES`). See `ClientOption` and `client_option_is_allowed`.
+    ///
+    /// Security, privacy, online/presence, telemetry, fingerprinting, resource-pack, keybind, and
+    /// graphics-backend options (including `chatLinksPrompt`, `chatLinks`, `onlyShowSecureChat`,
+    /// `allowServerListing`, `hideMatchedNames`, `operatorItemsTab`, `realmsNotifications`,
+    /// `allowCursorChanges`, `soundDevice`, `sharePresence`, `inGameNotification`, `quitShortcuts`,
+    /// `saveChatDrafts`, `preferredGraphicsBackend`, and `preferDXGIPresent`) are excluded and return
+    /// `.None`. `hideLightningFlashes`, `chatVisibility`, `reducedDebugInfo`, `narratorHotkey`, and
+    /// `highContrast` are read-only. In headless mode, writes to `fullscreen`, `exclusiveFullscreen`,
+    /// `macFullscreenMenuVisibility`, `narrator`, `directionalAudio`, and `soundCategory_master` are
+    /// refused. Changes apply immediately in memory (call `InputWrite.keybind_save` to persist
+    /// `options.txt`); changing `mipmapLevels`, `textureFiltering`, `maxAnisotropyBit`, or a
+    /// `graphicsPreset` that alters them schedules a texture reload.
+    ///
+    /// Reading needs `.Hud`. Writing also needs `.InputWrite`, is suppressed outside live simulation,
+    /// and is denied with `SVC_ERR_DENIED` for remote server-pushed mods not verified in the player's
+    /// local baseline. Denied on `.Server` hooks and dedicated servers with `SVC_ERR_DENIED`.
+    fn client_option(name: str, set: Option<f64>, mut text: [u8]) -> Option<ClientOption>
     /// Reads the active client boss bar at 0-based `index` (in display order, up to
     /// `BOSS_BAR_MAX_COUNT`), returning `(name_len, progress, color)` or `.None` when absent
     /// (and always `.None` on a dedicated server).

@@ -229,3 +229,192 @@ test "cli_data_only_content_mcnt_fuse_pack_sandbox_check_and_inspect" {
         assert dup_run.summary.err.contains("conflicting") && dup_run.summary.err.contains("shared:dup")
     }
 }
+
+priv fn cet_generated(path: str, text: str) -> GeneratedAsset {
+    GeneratedAsset { path: path.clone(), bytes: std.bytes.of_str(text) }
+}
+
+test "cli_pack_collects_generated_assets_from_a_builder" {
+    let clot: pack.ClotBuilder = pack.ClotBuilder.new()
+    clot.add_asset("pack.mcmeta", "{}")
+    clot.add_asset("assets/demo/items/copper_dust.json", "{\"model\":1}")
+    clot.add_asset("data/c/tags/item/dusts/copper.json", "{\"values\":[]}")
+    clot.add_asset("demo:block/legacy", "{}")
+    clot.add_asset("assets/demo/run.sh", "x")
+    let raw: Vec<u8> = clot.finish()
+
+    let warnings: Vec<str> = Vec.new<str>()
+    let .Ok { value: got } = collect_generated_assets(raw.view_of(), "mod 'demo'", mut warnings) else {
+        assert false
+        return
+    }
+    let paths: Vec<str> = Vec.new<str>()
+    for g in got {
+        paths.push(g.path.clone())
+        assert g.bytes.len() > 2u64
+    }
+    paths.sort()
+    assert fuse_join_csv(paths) == fuse_join_csv(["assets/demo/items/copper_dust.json", "data/c/tags/item/dusts/copper.json"])
+
+    // pack.mcmeta is skipped quietly; everything else that cannot be shipped is named.
+    warnings.sort()
+    assert warnings.len() == 2u64
+    assert warnings[0u64].contains("assets/demo/run.sh") && warnings[0u64].contains("disallowed file extension")
+    assert warnings[1u64].contains("demo:block/legacy") && warnings[1u64].contains("expected assets/<ns>/ or data/<ns>/")
+
+    // A builder without files adds nothing.
+    let none: pack.ClotBuilder = pack.ClotBuilder.new()
+    let empty: Vec<u8> = none.finish()
+    let .Ok { value: no_files } = collect_generated_assets(empty.view_of(), "demo", mut warnings) else {
+        assert false
+        return
+    }
+    assert no_files.is_empty() && warnings.len() == 2u64
+}
+
+test "cli_pack_refuses_malformed_generated_assets" {
+    let clot: pack.ClotBuilder = pack.ClotBuilder.new()
+    clot.add_asset("assets/demo/items/one.json", "{}")
+    let good: Vec<u8> = clot.finish()
+    let want: u64 = std.hash.xxh64("assets/demo/items/one.json", 0u64)
+    let desc: u64 = 0u64
+    while std.bytes.load_u64_le(good.view_of(), desc) != want {
+        desc += 8u64
+    }
+    let warnings: Vec<str> = Vec.new<str>()
+
+    // One entry: hash at +0, path offset at +8, path length at +12, data offset at +16, data length at +24.
+    let hash: Vec<u8> = fuse_clone_slice(good.view_of())
+    hash[desc] = hash[desc] ^ 1u8
+    match collect_generated_assets(hash.view_of(), "demo", mut warnings) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("hash mismatch for 'assets/demo/items/one.json'"),
+    }
+    let bounds: Vec<u8> = fuse_clone_slice(good.view_of())
+    let bounds_raw: [u8] = bounds.view_of_mut()
+    std.bytes.store_u32_le_slice(mut bounds_raw, desc + 8u64, 0xFFFF_FFF0u32)
+    match collect_generated_assets(bounds.view_of(), "demo", mut warnings) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("out of DATA_ARENA bounds"),
+    }
+    let big: Vec<u8> = fuse_clone_slice(good.view_of())
+    let big_raw: [u8] = big.view_of_mut()
+    std.bytes.store_u32_le_slice(mut big_raw, desc + 24u64, manifest.MAX_ASSETS_ENTRY_BYTES.to_u32() + 1u32)
+    match collect_generated_assets(big.view_of(), "demo", mut warnings) {
+        .Ok { .. } => assert false,
+        .Err { error } => assert error.contains("larger than an assets layer allows"),
+    }
+}
+
+test "cli_pack_ships_generated_assets_to_registry_builds" {
+    provide {
+        std.sys.SystemFs,
+        std.sys.SystemEnv,
+        std.sys.Clock.Live,
+        std.sys.SystemProcess,
+        sys.SysC,
+    } {
+        let base: str = pjoin(std.sys.temp_dir(), "marrow-pack-gen-${std.sys.Clock.now()}")
+        fs_remove_tree_quiet(base)
+        defer { fs_remove_tree_quiet(base) }
+        let src: str = pjoin(base, "demo")
+        assert fs_write_text(pjoin(src, "marrow.blood"), "Mod { id: \"demo\", name: \"Demo\", version: \"0.0.1\", sdk: \"^0.3.0\", side: .Both, mc: [\"26.4.1\"], caps: [], hooks: [], deps: [] }")
+        assert fs_write_text(pjoin(src, "package.blood"), "Package { name: \"demo\", caps: [], deps: [] }")
+        assert fs_write_text(pjoin(src, "lib.blood"), "namespace demo\n")
+        assert fs_write_text(pjoin(src, "assets/demo/items/hand.json"), "{\"by\":\"hand\"}")
+        assert fs_write_text(pjoin(src, "assets/demo/lang/en_us.json"), "{\"a\":\"hand\"}")
+        assert fs_write_text(pjoin(src, "assets/demo/atlases/blocks.json"), "{\"sources\":[{\"type\":\"single\",\"resource\":\"demo:hand\"}]}")
+        assert fs_write_text(pjoin(src, "data/demo/tags/item/dusts.json"), "{\"values\":[\"demo:hand_dust\"]}")
+        assert fs_write_text(pjoin(src, "data/demo/loot_table/box.json"), "{\"by\":\"hand\"}")
+
+        let texts: [(str, str); 8] = [
+            ("assets/demo/items/hand.json", "{\"by\":\"code\"}"),
+            ("assets/demo/items/HAND.json", "{\"by\":\"shout\"}"),
+            ("assets/demo/items/made.json", "{ \"by\": \"code\" }"),
+            ("assets/demo/lang/en_us.json", "{\"a\":\"code\",\"b\":\"code\"}"),
+            ("assets/demo/atlases/blocks.json", "{\"sources\":[{\"type\":\"single\",\"resource\":\"demo:made\"}]}"),
+            ("data/demo/tags/item/dusts.json", "{\"values\":[\"demo:made_dust\"]}"),
+            ("data/demo/loot_table/box.json", "{\"by\":\"code\"}"),
+            ("data/demo/recipe/made.json", "{\"type\":\"minecraft:crafting_shapeless\",\"ingredients\":[\"minecraft:stone\"],\"result\":{\"id\":\"minecraft:dirt\"}}"),
+        ]
+        let generated: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
+        let clot: pack.ClotBuilder = pack.ClotBuilder.new()
+        for t in texts {
+            generated.push(cet_generated(t.0, t.1))
+            if !t.0.contains("HAND") {
+                clot.add_asset(t.0, t.1)
+            }
+        }
+        let clot_path: str = pjoin(base, "gen.clot")
+        assert fs_write_bytes(clot_path, clot.finish().view_of())
+
+        let overrides: Vec<PackMcntOverride> = Vec.new<PackMcntOverride>()
+        let stats: PackShrinkStats = PackShrinkStats.empty()
+        let gen_stats: PackGeneratedStats = PackGeneratedStats { shipped: 0u64, kept: 0u64 }
+        let warnings: Vec<str> = Vec.new<str>()
+        let .Ok { value: layers } = pack_mod_layers_with_exports(src, pjoin(base, "dist"), PackOptions { shrink: true, cache_home: "" }, overrides.view_of(), mut generated, mut stats, mut gen_stats, mut warnings) else {
+            assert false
+            return
+        }
+        assert gen_stats == PackGeneratedStats { shipped: 5u64, kept: 2u64 }
+        assert warnings.len() == 1u64 && warnings[0u64].contains("HAND.json") && warnings[0u64].contains("upper and lower case")
+        assert layers.len() == 2u64 && layers[1u64].kind == "assets" && layers[1u64].entries == 7u64
+        let zip_raw: Vec<u8> = fs_read_bytes(layers[1u64].path) ?? Vec.new<u8>()
+        assert manifest.validate_assets_archive_detailed(zip_raw.view_of()) == .Ok(7u64)
+
+        // Build the packed layer like registry CI does, without the builder.
+        let paths: [str; 7] = [
+            "assets/demo/items/hand.json",
+            "assets/demo/items/made.json",
+            "assets/demo/lang/en_us.json",
+            "assets/demo/atlases/blocks.json",
+            "data/demo/tags/item/dusts.json",
+            "data/demo/loot_table/box.json",
+            "data/demo/recipe/made.json",
+        ]
+        let layer_dir: str = pjoin(base, "layer")
+        for path in paths {
+            assert fs_write_bytes(pjoin(layer_dir, path), pst_read_zip_entry(zip_raw.view_of(), path).view_of())
+        }
+        let code: str = pjoin(base, "code/demo")
+        for name in ["marrow.blood", "package.blood", "lib.blood"] {
+            assert fs_write_text(pjoin(code, name), fs_read_text(pjoin(src, name)) ?? "")
+        }
+        let registry: FuseExtraOptions = fuse_extra_opts_empty()
+        registry.assets_dirs.push(layer_dir.clone())
+        registry.no_export_content = true
+        let ci: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, registry)
+        assert ci.summary.err.is_empty()
+
+        // Build the source folder with the builder's files, like a local `marrow fuse --compile` does.
+        let builder: FuseExtraOptions = fuse_extra_opts_empty()
+        builder.auto_clots.push(clot_path.clone())
+        let local: FuseRunResult = fuse_mods_from_dir_with_opts(src, "", "26.4.1", false, false, builder)
+        assert local.summary.err.is_empty()
+        for path in paths {
+            let .Some(a) = pack.lookup_asset(ci.summary.image.view_of(), path) else {
+                assert false
+                return
+            }
+            let .Some(b) = pack.lookup_asset(local.summary.image.view_of(), path) else {
+                assert false
+                return
+            }
+            let min_a: Vec<u8> = minify_json_lossless(a) ?? fuse_clone_slice(a)
+            let min_b: Vec<u8> = minify_json_lossless(b) ?? fuse_clone_slice(b)
+            assert std.text.from_utf8_lossy(min_a.view_of()) == std.text.from_utf8_lossy(min_b.view_of())
+        }
+        let lang: str = std.text.from_utf8_lossy(pack.lookup_asset(ci.summary.image.view_of(), "assets/demo/lang/en_us.json") ?? [])
+        assert lang.contains("\"a\":\"hand\"") && lang.contains("\"b\":\"code\"")
+
+        // An official build runs the builder on top of the packed layer. The same data file must not stack.
+        let official: FuseExtraOptions = fuse_extra_opts_empty()
+        official.assets_dirs.push(layer_dir)
+        official.auto_clots.push(clot_path)
+        let both: FuseRunResult = fuse_mods_from_dir_with_opts(code, "", "26.4.1", false, false, official)
+        assert both.summary.err.is_empty()
+        assert pack.lookup_asset(both.summary.image.view_of(), "marrow_layers/1/data/demo/recipe/made.json") is .None
+        // Different bytes still stack, as before.
+        assert pack.lookup_asset(both.summary.image.view_of(), "marrow_layers/1/data/demo/loot_table/box.json") is .Some(_)
+    }
+}

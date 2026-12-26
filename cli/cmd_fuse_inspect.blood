@@ -2707,6 +2707,8 @@ priv struct FuseAssetStage {
     pub seen_assets: Map<u64, bool>
     /// Count of extra stacked layers already emitted under `marrow_layers/<k>/data/...` per canonical `data/` path hash.
     pub data_layer_counts: Map<u64, u32>
+    /// `xxh64(bytes, xxh64(path, 0))` of every non-tag `data/` file staged so far.
+    pub seen_data_content: Map<u64, bool>
     /// Deferred bare synthesized `assets/<ns>/items/<id>.json` entries from `--assets-from`,
     /// flushed after `auto_clots` so companion mods keep explicit client item definitions.
     pub deferred_synth_assets: Vec<DeferredVfsAsset>
@@ -2863,6 +2865,7 @@ priv fn fuse_stage_new(seed_c_tags: bool) -> FuseAssetStage {
         asset_hashes: Vec.new<u64>()
         seen_assets: Map.new<u64, bool>()
         data_layer_counts: Map.new<u64, u32>()
+        seen_data_content: Map.new<u64, bool>()
         deferred_synth_assets: Vec.new<DeferredVfsAsset>()
         seen_deferred_synth: Map.new<u64, bool>()
         seen_client_items: Map.new<u64, bool>()
@@ -3910,11 +3913,21 @@ priv fn fuse_stage_add_vfs(mut st: FuseAssetStage, mut cb: pack.ClotBuilder, ns_
     if fuse_is_atlas_json_pack_path(canon) {
         return fuse_stage_buffer_atlas(mut st, canon, data)
     }
+    let stackable: bool = fuse_is_stackable_data_path(canon)
+    if stackable {
+        // `marrow pack` ships what a builder generates, so a build that also runs the builder sees
+        // the same file twice. The same bytes at the same path never become a second layer.
+        let content_key: u64 = std.hash.xxh64(data, std.hash.xxh64(canon, 0u64))
+        if st.seen_data_content.contains(content_key) {
+            return false
+        }
+        st.seen_data_content.insert(content_key, true)
+    }
     if fuse_stage_emit_vfs_raw(mut st, mut cb, canon, data) {
         return true
     }
     // Preserve colliding non-tag data/<ns>/... files as ordered extra layers for ResourceManager.listResourceStacks.
-    if fuse_is_stackable_data_path(canon) {
+    if stackable {
         let h: u64 = std.hash.xxh64(canon, 0u64)
         let prev: u32 = st.data_layer_counts.lookup(h) ?? 0u32
         if prev < FUSE_MAX_EXTRA_DATA_LAYERS {

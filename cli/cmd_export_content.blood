@@ -4,6 +4,14 @@ namespace cli
 // for `marrow export-content`, `marrow pack`, `marrow fuse --no-export-content`,
 // `marrow check`, `marrow check --sandbox`, and `marrow inspect`.
 
+/// One `assets/` or `data/` file written by a mod's `build_*_clot` with `ClotBuilder.add_asset`.
+priv struct GeneratedAsset {
+    /// Forward-slash pack path (`"assets/<ns>/..."` or `"data/<ns>/..."`).
+    pub path: str
+    /// File bytes.
+    pub bytes: Vec<u8>
+}
+
 /// Result of running a single mod's content exporter to produce canonical `content.mcnt` bytes.
 priv struct ExportedModMcnt {
     /// True when the mod declares a recognized `register_content` or `build_*_clot` exporter.
@@ -16,11 +24,13 @@ priv struct ExportedModMcnt {
     pub mcnt: Option<Vec<u8>>
     /// Number of defined content records (16 core tables + 7 ID-defining extensions).
     pub defined_records: u64
-    /// Non-fatal diagnostics (for example non-`MCNT` sections emitted by a `build_*_clot` builder).
+    /// Files the builder generated, in `SECT_ASSET_VFS` order. `marrow pack` ships them in the `assets` layer.
+    pub assets: Vec<GeneratedAsset>
+    /// Non-fatal diagnostics (for example other sections emitted by a `build_*_clot` builder).
     pub warnings: Vec<str>
 }
 
-/// In-memory `content.mcnt` override passed from `cmd_pack` into `pack_mod_layers_with_mcnt`.
+/// In-memory `content.mcnt` override passed from `cmd_pack` into `pack_mod_layers_with_exports`.
 priv struct PackMcntOverride {
     /// Normalized archive-relative path (`"content.mcnt"` or `"mods/<dir>/content.mcnt"`).
     pub rel: str
@@ -275,7 +285,7 @@ priv fn fuse_stage_apply_data_only_mcnt(
                 if warn_missing_exporter {
                     if detect_mod_content_exporter(mdir, mid) is .Some(hit) {
                         if !hit.is_registrar {
-                            warnings.push("mod '${mid}' defines '${hit.fn_name}'; --no-export-content loaded content.mcnt (MCNT only) and skipped any non-MCNT sections that builder emits (ship recipes, tags, models, and lang under assets/ and data/)")
+                            warnings.push("mod '${mid}' defines '${hit.fn_name}'; --no-export-content did not run it (its content comes from content.mcnt; files it adds with ClotBuilder.add_asset must be in the assets layer, where 'marrow pack' puts them)")
                         }
                     }
                 }
@@ -361,10 +371,64 @@ priv fn check_mcnt_against_manifest_keybinds(man: manifest.ModManifest, canon: [
     fuse_stage_apply_manifest_keybinds(mut st, ms, ord)
 }
 
+/// Copies the files of a builder's `SECT_ASSET_VFS`, so community builds that never run the
+/// builder still get them.
+///
+/// Checks every entry like `fuse_stage_ingest_clot_bytes` does, and the entry count, file sizes, and
+/// total size before copying anything. Skips the root `pack.mcmeta`, which Marrow writes itself, and
+/// warns about every other path the `assets` layer cannot hold.
+priv fn collect_generated_assets(craw: [u8], label: str, mut warnings: Vec<str>) -> Result<Vec<GeneratedAsset>, str> {
+    let n: u64 = pack.section_elem_count(craw, pack.SECT_ASSET_VFS).to_u64()
+    let sec: [u8] = pack.section_slice(craw, pack.SECT_ASSET_VFS)
+    let arena: [u8] = pack.section_slice(craw, pack.SECT_DATA_ARENA)
+    if n > manifest.MAX_ASSETS_ARCHIVE_ENTRIES.to_u64() {
+        return .Err("${label}: generated ${n} files, exceeding the ${manifest.MAX_ASSETS_ARCHIVE_ENTRIES}-entry limit")
+    }
+    if n * FUSE_ASSET_STRIDE_BYTES != sec.len() {
+        return .Err("${label}: malformed SECT_ASSET_VFS stride")
+    }
+    let total: u64 = 0u64
+    for i in 0u64..n {
+        let d_len: u64 = std.bytes.load_u32_le(sec, 24u64 * n + i * 4u64).to_u64()
+        total += d_len
+        if d_len > manifest.MAX_ASSETS_ENTRY_BYTES || total > manifest.MAX_ASSETS_ARCHIVE_BYTES {
+            return .Err("${label}: generated files are larger than an assets layer allows (${manifest.MAX_ASSETS_ENTRY_BYTES} bytes each, ${manifest.MAX_ASSETS_ARCHIVE_BYTES} in all)")
+        }
+    }
+    let out: Vec<GeneratedAsset> = Vec.with_capacity<GeneratedAsset>(n)
+    for i in 0u64..n {
+        let p_off: u64 = std.bytes.load_u32_le(sec, 8u64 * n + i * 4u64).to_u64()
+        let p_len: u64 = std.bytes.load_u32_le(sec, 12u64 * n + i * 4u64).to_u64()
+        let d_off: u64 = std.bytes.load_u64_le(sec, 16u64 * n + i * 8u64)
+        let d_len: u64 = std.bytes.load_u32_le(sec, 24u64 * n + i * 4u64).to_u64()
+        if p_off > arena.len() || p_len > arena.len() - p_off || d_off > arena.len() || d_len > arena.len() - d_off {
+            return .Err("${label}: SECT_ASSET_VFS entry ${i} out of DATA_ARENA bounds")
+        }
+        let .Some(path) = fuse_try_utf8_str(arena[p_off..p_off + p_len]) else {
+            return .Err("${label}: SECT_ASSET_VFS entry ${i} has a path that is not UTF-8")
+        }
+        if std.hash.xxh64(path, 0u64) != std.bytes.load_u64_le(sec, i * 8u64) {
+            return .Err("${label}: SECT_ASSET_VFS hash mismatch for '${path}'")
+        }
+        if path == "pack.mcmeta" {
+            continue
+        }
+        if !path.starts_with("assets/") && !path.starts_with("data/") {
+            warnings.push("${label}: generated file '${path}' is not packed (expected assets/<ns>/ or data/<ns>/)")
+            continue
+        }
+        if manifest.asset_entry_path_error(path) is .Some(reason) {
+            warnings.push("${label}: generated file '${path}' is not packed: ${reason}")
+            continue
+        }
+        out.push(GeneratedAsset { path: path.clone(), bytes: fuse_clone_slice(arena[d_off..d_off + d_len]) })
+    }
+    .Ok(move out)
+}
+
 priv fn collect_non_mcnt_clot_sections(craw: [u8]) -> Vec<str> {
     let out: Vec<str> = Vec.new<str>()
-    let slots: [u64; 10] = [
-        pack.SECT_ASSET_VFS,
+    let slots: [u64; 9] = [
         pack.SECT_BIN_TABLES,
         pack.SECT_CLASS_PATCHES,
         pack.SECT_TEX_ATLAS,
@@ -388,13 +452,15 @@ priv fn collect_non_mcnt_clot_sections(craw: [u8]) -> Vec<str> {
 
 /// Compiles and runs a single mod's content exporter (`register_content` or `build_*_clot`)
 /// in a temporary staged workspace (without compiling `fused_pack --cdylib`), then strictly
-/// validates and canonically re-encodes the resulting `MCNT` v1 payload.
+/// validates and canonically re-encodes the resulting `MCNT` v1 payload. Copies the files the
+/// builder generated only when `want_assets` is set, and otherwise says that `marrow pack` ships them.
 priv fn export_mod_content_mcnt(
     mod_dir: str,
     sdk_dir: str,
     db_dir: str,
     sandbox: bool,
     sb_opts: SandboxOptions,
+    want_assets: bool,
 ) -> Result<ExportedModMcnt, str> needs { std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Process } {
     if !fs_is_dir(mod_dir) {
         return .Err("mod directory not found: ${mod_dir}")
@@ -413,7 +479,7 @@ priv fn export_mod_content_mcnt(
     let pkg_path: str = pjoin(mod_dir, "package.blood")
     let .Some(pkg_src) = fs_read_text(pkg_path) else {
         return .Ok(ExportedModMcnt {
-            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, warnings: Vec.new<str>(),
+            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, assets: Vec.new<GeneratedAsset>(), warnings: Vec.new<str>(),
         })
     }
     if package_blood_policy_error(pkg_src) is .Some(reason) {
@@ -423,7 +489,7 @@ priv fn export_mod_content_mcnt(
     let init_pname: str = if parsed_pkg.name.len() > 0u64 { parsed_pkg.name.clone() } else { sanitize_ident(man.id) }
     let .Some(_pre_hit) = fuse_cex_scan_mod_dir(mod_dir, man.id, init_pname) else {
         return .Ok(ExportedModMcnt {
-            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, warnings: Vec.new<str>(),
+            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, assets: Vec.new<GeneratedAsset>(), warnings: Vec.new<str>(),
         })
     }
 
@@ -507,7 +573,7 @@ priv fn export_mod_content_mcnt(
     }
     let .Some(hit) = fuse_cex_scan_mod_dir(sdir, man.id, pname) else {
         return .Ok(ExportedModMcnt {
-            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, warnings: Vec.new<str>(),
+            has_exporter: false, fn_name: "", is_registrar: false, mcnt: .None, defined_records: 0u64, assets: Vec.new<GeneratedAsset>(), warnings: Vec.new<str>(),
         })
     }
     let fn_name: str = hit.fn_name.clone()
@@ -609,24 +675,33 @@ priv fn export_mod_content_mcnt(
     }
 
     let warnings: Vec<str> = Vec.new<str>()
+    let assets: Vec<GeneratedAsset> = Vec.new<GeneratedAsset>()
     if !is_reg {
+        if want_assets {
+            match collect_generated_assets(craw, "mod '${man.id}': '${fn_name}'", mut warnings) {
+                .Ok { value } => assets = move value,
+                .Err { error } => return .Err(move error),
+            }
+        } else if pack.asset_count(craw) > 0u32 {
+            warnings.push("mod '${man.id}': '${fn_name}' also generated ${pack.asset_count(craw)} file(s) with ClotBuilder.add_asset; content.mcnt does not hold them ('marrow pack' ships them for a single mod, a Pack needs them under its own assets/ and data/)")
+        }
         let extra_secs: Vec<str> = collect_non_mcnt_clot_sections(craw)
         if !extra_secs.is_empty() {
-            warnings.push("mod '${man.id}': '${fn_name}' also emitted non-MCNT section(s) [${fuse_join_csv(extra_secs)}]; content.mcnt stores only MCNT (SECT_CONTENT_DEFS). Ship recipes, tags, models, and lang under assets/ and data/ for --no-export-content builds.")
+            warnings.push("mod '${man.id}': '${fn_name}' also emitted compiled section(s) [${fuse_join_csv(extra_secs)}], which --no-export-content builds leave out. Add recipes, tags, models, and lang as files with ClotBuilder.add_asset, or ship them under assets/ and data/.")
         }
     }
 
     let s10: [u8] = pack.section_slice(craw, pack.SECT_CONTENT_DEFS)
     if s10.len() == 0u64 {
         return .Ok(ExportedModMcnt {
-            has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, warnings: move warnings,
+            has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, assets: move assets, warnings: move warnings,
         })
     }
     if s10.len() < 4u64 || std.bytes.load_u32_le(s10, 0u64) != content.CONTENT_MAGIC {
         if s10.len() >= 4u64 && std.bytes.load_u32_le(s10, 0u64) == datapack.MTAG_MAGIC {
             warnings.push("mod '${man.id}': '${fn_name}' emitted MTAG (not MCNT) in SECT_CONTENT_DEFS; ship tags as JSON under data/<ns>/tags/ for --no-export-content builds.")
             return .Ok(ExportedModMcnt {
-                has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, warnings: move warnings,
+                has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, assets: move assets, warnings: move warnings,
             })
         }
         return .Err("mod '${man.id}': '${fn_name}' emitted non-MCNT payload in SECT_CONTENT_DEFS")
@@ -648,7 +723,7 @@ priv fn export_mod_content_mcnt(
     let def_cnt: u64 = fuse_mcnt_total_records(canon.view_of())
     if def_cnt == 0u64 {
         return .Ok(ExportedModMcnt {
-            has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, warnings: move warnings,
+            has_exporter: true, fn_name: move fn_name, is_registrar: is_reg, mcnt: .None, defined_records: 0u64, assets: move assets, warnings: move warnings,
         })
     }
     .Ok(ExportedModMcnt {
@@ -657,6 +732,7 @@ priv fn export_mod_content_mcnt(
         is_registrar: is_reg
         mcnt: .Some(move canon)
         defined_records: def_cnt
+        assets: move assets
         warnings: move warnings
     })
 }
@@ -730,7 +806,7 @@ priv fn cmd_export_content(args: Vec<str>) -> u8 needs { std.sys.Stdio, std.sys.
     }
 
     let sb_opts: SandboxOptions = SandboxOptions { allow_input_write: allow_input_write, allow_files: allow_files }
-    let exported: ExportedModMcnt = match export_mod_content_mcnt(mod_dir, sdk_dir, db_dir, sandbox, sb_opts) {
+    let exported: ExportedModMcnt = match export_mod_content_mcnt(mod_dir, sdk_dir, db_dir, sandbox, sb_opts, false) {
         .Ok { value } => move value,
         .Err { error } => {
             cli_err_out(as_json, error)
